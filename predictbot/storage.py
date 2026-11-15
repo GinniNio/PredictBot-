@@ -40,6 +40,14 @@ import schemas
 
 APPEND_ATTEMPTS = 3
 APPEND_RETRY_SECONDS = 2.0
+# 15 Nov 2026: selections.csv had grown to 118 MB and was modified every few
+# minutes, so OneDrive uploaded it over and over and, from 14:58 UTC, refused
+# every write to it ("Invalid argument") while the folder took new files
+# fine. The kinds here are written to one file per UTC day
+# (<stem>-YYYY-MM-DD.csv) from now on; the original file is never touched
+# again and is read first, then every segment in date order.
+SEGMENTED = {"selection"}
+SEGMENT = re.compile(r"-(\d{4}-\d{2}-\d{2})$")
 
 FILES = {
     "capture": ("captures", "capture-records.csv"),
@@ -165,11 +173,20 @@ class DataFolder:
                 continue
             names = ({n for s2, n in FILES.values() if s2 == sub} | {n for s2, n in EXTRA_SYNCED if s2 == sub}
                      | ({SESSION_FILE, VERSION_FILE} if sub == "." else set()))
-            for name in sorted(names):
+            for kind in SEGMENTED:                       # a day's segment is an original of its own
+                if FILES[kind][0] == sub:
+                    names |= {q.name for q in self._segments(kind)}
+            taken = set(names)
+            # Longest stem first, so a copy of a segment pairs with the segment,
+            # not with the base file whose stem the segment name also starts with.
+            for name in sorted(names, key=lambda n: (-len(n), n)):
                 stem, ext = os.path.splitext(name)
                 pat = re.compile(re.escape(stem) + r"(-[A-Za-z0-9_.-]+| \(\d+\))" + re.escape(ext) + "$")
-                out.extend((p, d / name) for p in sorted(d.iterdir()) if p.name != name and pat.match(p.name))
-        return out
+                for q in sorted(d.iterdir()):
+                    if q.name not in taken and pat.match(q.name):
+                        taken.add(q.name)
+                        out.append((q, d / name))
+        return sorted(out)
 
     def conflict_copies(self) -> list[Path]:
         return [c for c, _ in self.conflict_pairs()]
@@ -185,6 +202,8 @@ class DataFolder:
         if self.foreign_session() and not self.handover_confirmed:
             raise InvalidRecord("read-only: confirm the handover before merging")
         kinds = {name: kind for kind, (_, name) in FILES.items()}
+        for kind in SEGMENTED:
+            kinds.update({q.name: kind for q in self._segments(kind)})
         done = []
         for copy, original in self.conflict_pairs():
             if not copy.exists():
@@ -293,7 +312,10 @@ class DataFolder:
         stamp = (now or _now()).strftime("%Y%m%dT%H%M%S")
         dest = self.root / ".backup" / f"handover-{stamp}-{re.sub(r'[^A-Za-z0-9_-]', '_', self.host)}"
         dest.mkdir(parents=True, exist_ok=True)
-        for sub, name in sorted(set(FILES.values()) | EXTRA_SYNCED):
+        files = set(FILES.values()) | EXTRA_SYNCED
+        for kind in SEGMENTED:
+            files |= {(FILES[kind][0], q.name) for q in self._segments(kind)}
+        for sub, name in sorted(files):
             src = self.root / sub / name
             if src.exists():
                 (dest / sub).mkdir(exist_ok=True)
@@ -304,14 +326,45 @@ class DataFolder:
         return dest
 
     def path(self, kind: str) -> Path:
+        """The kind's base file: the whole ledger for an unsegmented kind, the
+        history before segmentation for a segmented one (see SEGMENTED)."""
         sub, name = FILES[kind]
         return self.root / sub / name
 
+    def _segments(self, kind: str) -> list[Path]:
+        """A segmented kind's day files, in date order, without the base file."""
+        base = self.path(kind)
+        if kind not in SEGMENTED or not base.parent.exists():
+            return []
+        return sorted(q for q in base.parent.glob(f"{base.stem}-????-??-??{base.suffix}")
+                      if SEGMENT.search(q.stem))
+
+    def files(self, kind: str) -> list[Path]:
+        """Every file a kind's records live in, in reading order."""
+        return [self.path(kind)] + self._segments(kind)
+
+    def write_path(self, kind: str, now: datetime | None = None) -> Path:
+        """The file an append goes to: today's segment for a segmented kind."""
+        base = self.path(kind)
+        if kind not in SEGMENTED:
+            return base
+        day = (now or _now()).astimezone(timezone.utc).strftime("%Y-%m-%d")
+        return base.with_name(f"{base.stem}-{day}{base.suffix}")
+
     # ------------------------------------------------------------- records
     def read(self, kind: str) -> list[dict]:
-        """Every record of a kind. Parsed once per file version: the pages
-        and every update step read the same files many times a minute."""
-        p = self.path(kind)
+        """Every record of a kind, the base file first and then each day
+        segment in order. Parsed once per file version: the pages and every
+        update step read the same files many times a minute."""
+        files = self.files(kind)
+        if len(files) == 1:
+            return self._read_file(files[0])
+        rows: list[dict] = []
+        for p in files:
+            rows.extend(self._read_file(p))
+        return rows
+
+    def _read_file(self, p: Path) -> list[dict]:
         try:
             st = p.stat()
         except OSError:
@@ -352,7 +405,7 @@ class DataFolder:
             if errs:
                 raise InvalidRecord(f"{kind} record rejected by schema: {'; '.join(errs)}")
         self._check_writable()
-        p = self.path(kind)
+        p = self.write_path(kind)
         self._upgrade_header(p, cols)
         new = not p.exists() or p.stat().st_size == 0
         # 15 Nov 2026: opening selections.csv for append on OneDrive failed

@@ -107,7 +107,7 @@ The handover is the protection; these checks are guards and indicators, not a gu
 |---|---|
 | `captures/*.json` | Raw captures, bytes unchanged; `polymarket-feed-*.json` are the app's own feed fetches |
 | `captures/capture-records.csv` | One row per Bet9ja selection priced |
-| `selections/selections.csv` | Every PICK, PM_PAPER, WATCH, RESEARCH and REJECTED record |
+| `selections/selections.csv`, `selections/selections-YYYY-MM-DD.csv` | Every PICK, PM_PAPER, WATCH, RESEARCH and REJECTED record. Since 15 Nov 2026 new rows go to one file per UTC day; `selections.csv` holds the history before that and is never written again. The app reads the base file and then each day file in order. (OneDrive re-uploaded the 118 MB file after every append and finally refused writes to it.) |
 | `selections/screening.csv` | Candidates screened when a research pack was made |
 | `rechecks/rechecks.csv` | Bet9ja prices checked again before betting |
 | `bets/bets.csv` | Actual wagers |

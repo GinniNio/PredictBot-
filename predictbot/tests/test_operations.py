@@ -319,6 +319,58 @@ class Storage(unittest.TestCase):
             df.append("rule", [self.rule()])
         self.assertIn("from_the_future", str(ctx.exception))
 
+    @staticmethod
+    def selection(rid, t="2026-11-15T10:00Z"):
+        return {"selection_record_id": rid, "capture_id": "cap_1", "priced_at_utc": t, "benchmark_source": "polymarket",
+                "benchmark_timestamp_utc": t, "benchmark_odds": "2.0/2.0", "fair_odds": "2.0", "edge_pct": "0.0",
+                "tier": "WATCH", "validation_status": "ok", "rejection_reason": ""}
+
+    def test_selections_are_appended_to_a_day_segment_and_read_after_the_base_file(self):
+        """15 Nov 2026: a 118 MB selections.csv rewritten every few minutes
+        stopped accepting writes on OneDrive. New rows go to one file per
+        UTC day; the base file is read first and never written again."""
+        import storage
+        df = DataFolder(self.tmp, host="HP")
+        base = df.path("selection")
+        base.parent.mkdir(parents=True, exist_ok=True)
+        with base.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=schemas.fields("selection"))
+            w.writeheader()
+            w.writerow(self.selection("sel_old"))
+        before = base.stat().st_mtime_ns
+        real_now = storage._now
+        storage._now = lambda: at("2026-11-15T14:00:00Z")
+        try:
+            df.append("selection", [self.selection("sel_a")])
+            storage._now = lambda: at("2026-11-16T01:00:00Z")
+            df.append("selection", [self.selection("sel_b")])
+        finally:
+            storage._now = real_now
+        self.assertEqual(base.stat().st_mtime_ns, before)
+        self.assertEqual([q.name for q in df.files("selection")],
+                         ["selections.csv", "selections-2026-11-15.csv", "selections-2026-11-16.csv"])
+        self.assertEqual([r["selection_record_id"] for r in df.read("selection")], ["sel_old", "sel_a", "sel_b"])
+        self.assertEqual(df.conflict_copies(), [])                          # a segment is not a conflict copy
+
+    def test_a_conflict_copy_of_a_day_segment_merges_into_that_segment(self):
+        import storage
+        df = DataFolder(self.tmp, host="HP")
+        real_now = storage._now
+        storage._now = lambda: at("2026-11-15T14:00:00Z")
+        try:
+            df.append("selection", [self.selection("sel_a")])
+        finally:
+            storage._now = real_now
+        seg = df.write_path("selection", at("2026-11-15T14:00:00Z"))
+        copy = seg.with_name("selections-2026-11-15-HUAWAI.csv")
+        shutil.copy(seg, copy)
+        with copy.open("a", newline="", encoding="utf-8") as f:
+            csv.DictWriter(f, fieldnames=schemas.fields("selection")).writerow(self.selection("sel_c"))
+        self.assertEqual([(c.name, o.name) for c, o in df.conflict_pairs()],
+                         [("selections-2026-11-15-HUAWAI.csv", "selections-2026-11-15.csv")])
+        self.assertEqual(df.merge_conflict_copies(), [("selections-2026-11-15-HUAWAI.csv", 1)])
+        self.assertEqual([r["selection_record_id"] for r in df.read("selection")], ["sel_a", "sel_c"])
+
     def test_reads_parse_only_the_rows_appended_since_the_last_read(self):
         """7 Nov 2026: a 130,000-row ledger was re-parsed on nearly every
         read. Appended rows are parsed alone; a rewritten file is parsed whole."""
@@ -916,7 +968,7 @@ class TwoLaptops(unittest.TestCase):
         self.assertEqual((marker["host"], marker["released"]), ("HP", True))
         self.assertIn("designated writer (stopped cleanly", b.write_block())
         backup = b.confirm_handover(at("2026-10-03T15:00:00Z"))
-        self.assertTrue((backup / "selections" / "selections.csv").exists())
+        self.assertTrue(list((backup / "selections").glob("selections*.csv")))   # the day segment the reply went to
         self.assertIsNone(b.write_block())
         # the same capture (now in OneDrive) and the same reply pasted again: nothing new
         self.assertEqual(b.import_captures(self.hp / "captures"), 0)
