@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import io
+import time
 import hashlib
 import json
 import os
@@ -36,6 +37,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import schemas
+
+APPEND_ATTEMPTS = 3
+APPEND_RETRY_SECONDS = 2.0
 
 FILES = {
     "capture": ("captures", "capture-records.csv"),
@@ -351,7 +355,21 @@ class DataFolder:
         p = self.path(kind)
         self._upgrade_header(p, cols)
         new = not p.exists() or p.stat().st_size == 0
-        with p.open("a", newline="", encoding="utf-8") as f:
+        # 15 Nov 2026: opening selections.csv for append on OneDrive failed
+        # on every update with OSError 22 (the file read fine). The open is
+        # retried a few times, then fails naming the file, so the console says
+        # which file OneDrive is holding instead of "Invalid argument".
+        for attempt in range(APPEND_ATTEMPTS):
+            try:
+                f = p.open("a", newline="", encoding="utf-8")
+                break
+            except OSError as exc:
+                if attempt == APPEND_ATTEMPTS - 1:
+                    raise OSError(exc.errno, f"cannot open {p} for append after {APPEND_ATTEMPTS} tries: {exc.strerror}. "
+                                  "If OneDrive shows the file as online-only or syncing, right-click it and choose "
+                                  "'Always keep on this device', and make sure it is not open in another program.") from exc
+                time.sleep(APPEND_RETRY_SECONDS)
+        with f:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
             if new:
                 w.writeheader()
