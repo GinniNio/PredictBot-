@@ -160,6 +160,9 @@ def run_update(light: bool = False) -> str:
         LAST_AUTO.update(at=now(), message=update_now(light=light))
     except Exception as exc:  # keep the loop alive; the next page load shows the error
         LAST_AUTO.update(at=now(), message=f"automatic update failed: {type(exc).__name__}: {exc}")
+        import traceback   # 15 Nov 2026: "OSError: [Errno 22] Invalid argument" with no trace was unplaceable
+        print(f"update {pcbf.utc(now())[11:16]} UTC failed: {type(exc).__name__}: {exc}\n"
+              + "".join(traceback.format_tb(exc.__traceback__)[-4:]).rstrip())
     return LAST_AUTO["message"]
 
 
