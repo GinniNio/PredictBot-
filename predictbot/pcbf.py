@@ -619,6 +619,21 @@ def snapshot_label(quote_time: datetime | None, kickoff: datetime | None) -> tup
     return f"pre-kickoff snapshot, {mins} min before kickoff", str(mins)
 
 
+def cancelled_close(c: dict) -> bool:
+    """A Polymarket three-way close whose draw price says the game was not
+    going to be played (draw at or above CANCELLED_DRAW_MIN): Polymarket
+    settles such a game as a draw, Bet9ja voids it, so the close is no
+    close (28 Nov 2026). Such rows stay in the ledger and are left out of CLV."""
+    if canonical_source(c.get("source") or "") != "polymarket":
+        return False
+    try:
+        odds = [float(x) for x in str(c.get("closing_odds") or "").split("/")]
+    except ValueError:
+        return False
+    import odds_sources
+    return len(odds) == 3 and odds[1] > 0 and 1 / odds[1] >= odds_sources.CANCELLED_DRAW_MIN
+
+
 def seeded_close(c: dict) -> bool:
     """A Polymarket close whose every price is still the seeded even split
     (1.980/2.020): the market never traded, so it is no close (operator,
@@ -884,7 +899,7 @@ def performance(selections: list[dict], settlements: list[dict], closings: list[
     used for every tier so PICK and WATCH are comparable; the notional-stake
     ROI applies to PICKs only (PCBF step 5)."""
     st = {s["selection_record_id"]: s for s in settlements}
-    cl = {c["selection_record_id"]: c for c in closings if not seeded_close(c)}
+    cl = {c["selection_record_id"]: c for c in closings if not seeded_close(c) and not cancelled_close(c)}
 
     def summarise(rows):
         settled = [r for r in rows if r["selection_record_id"] in st]

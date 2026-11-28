@@ -641,7 +641,7 @@ def snapshot_closes(df: DataFolder, now: datetime, quotes: list[dict]) -> list[d
     recheck = {k for k, c in stored.items() if (c.get("origin") or "").startswith(FINISHED_PAGE)}
     # A close at Polymarket's seeded even price (6 Nov 2026) is no close:
     # those selections are closed again from a real quote when one exists.
-    reseed = {k for k, c in stored.items() if pcbf.seeded_close(c)}
+    reseed = {k for k, c in stored.items() if pcbf.seeded_close(c) or pcbf.cancelled_close(c)}
     have = set(stored) - recheck - reseed
     by_url = {}
     for q in quotes:
@@ -660,7 +660,8 @@ def snapshot_closes(df: DataFolder, now: datetime, quotes: list[dict]) -> list[d
         same = [q for q in by_url[s["benchmark_url"]]
                 if pcbf.canonical_source(q["source"]) == src            # an OddsPortal page also carries a Pinnacle row
                 and all(0 < p < 1 for p in q["probs"])
-                and not odds_sources.is_placeholder(q)]                # a seeded even split is no close
+                and not odds_sources.is_placeholder(q)                 # a seeded even split is no close
+                and not odds_sources.priced_for_cancellation(q)]       # nor a draw priced as a cancellation
         # The closing odds read off the finished page (results walk) are the
         # true close; otherwise the last quote captured before kickoff.
         closing = [q for q in same if q.get("closing")]
@@ -703,16 +704,17 @@ def snapshot_closes(df: DataFolder, now: datetime, quotes: list[dict]) -> list[d
             corrected += 1
         elif rec and s["selection_record_id"] in reseed:
             old_rec = stored[s["selection_record_id"]]
-            if pcbf.seeded_close(rec):
-                continue                                        # still only the seeded price on file
-            rec["origin"] = f"correction of a seeded-market close ({old_rec['closing_odds']}): {rec['origin']}"
+            if pcbf.seeded_close(rec) or pcbf.cancelled_close(rec):
+                continue                                        # still only the seeded or cancellation price on file
+            what = "cancellation-priced" if pcbf.cancelled_close(old_rec) else "seeded-market"
+            rec["origin"] = f"correction of a {what} close ({old_rec['closing_odds']}): {rec['origin']}"
             corrected += 1
         if rec:
             new.append(rec)
             have.add(s["selection_record_id"])
     df.append("closing", new)
     if corrected:
-        print(f"closing: {corrected} closes corrected (reversed finished-page reads or seeded Polymarket prices; a correction row appended for each)")
+        print(f"closing: {corrected} closes corrected (reversed finished-page reads, seeded or cancellation-priced Polymarket prices; a correction row appended for each)")
     if reversed_closes:
         print(f"closing: {reversed_closes} finished-page closes disagree with the pricing-time benchmark (favourite on the other side); not stored")
     return new
@@ -1020,7 +1022,13 @@ def result_matches(df: DataFolder, now: datetime, extra_folders=(), groups=None,
             if d == "reject" or (m["quality"] != "exact" and d != "accept"):
                 continue
             if q["source"] in ("polymarket", "oddsportal"):
-                found.setdefault(q["source"], {})[odds_sources.event_key(q)] = (q, m["order"])
+                # The latest quote taken before kickoff stands for the event: its
+                # prices say whether the market expected the game to be played.
+                slot = found.setdefault(q["source"], {})
+                prev = slot.get(odds_sources.event_key(q))
+                t = q.get("captured_at_utc") or ""
+                if prev is None or (t < pcbf.utc(g["kick"]) and t > (prev[0].get("captured_at_utc") or "")):
+                    slot[odds_sources.event_key(q)] = (q, m["order"])
         out[ev] = {src: next(iter(v.values())) for src, v in found.items() if len(v) == 1}
     return out
 
@@ -1143,6 +1151,9 @@ def settle_from_results(df: DataFolder, now: datetime, extra_folders=(), fetch: 
                 name, why = results.polymarket_winner(e)
                 if name is None:
                     why_not.append("Polymarket: " + why)
+                elif name == "Draw" and odds_sources.priced_for_cancellation(q):
+                    why_not.append("Polymarket: resolved as a draw under its no-result rule (the market priced a "
+                                   "cancellation before kickoff; Bet9ja voids an unplayed game): settle by hand")
                 elif name not in q["outcomes"]:
                     why_not.append(f"Polymarket: winner '{name}' not in the matched market")
                 else:
@@ -1182,8 +1193,43 @@ def settle_from_results(df: DataFolder, now: datetime, extra_folders=(), fetch: 
                 problems.append((g["event_name"], err))
                 break
             new_st.append(st)
+    new_st.extend(_void_no_result_draws(df, now))
     df.append("settlement", new_st)
     return {"settled": len(new_st), "games": games, "waiting": waiting, "problems": problems, "fetch": fetched}
+
+
+NO_RESULT_VOID = "correction: void, Polymarket settled an unplayed game as a draw (Bet9ja voids it); was "
+
+
+def _void_no_result_draws(df: DataFolder, now: datetime) -> list[dict]:
+    """28 Nov 2026: before today a Polymarket draw resolution settled the
+    Bet9ja 1X2 even when the draw was Polymarket's no-result rule for a
+    game that was never played (its pre-kickoff close shows the draw at
+    CANCELLED_DRAW_MIN or more). Bet9ja voids such a game, so a VOID row is
+    appended for each selection settled WIN or LOSE that way; the earlier
+    rows stay (records are append-only)."""
+    cancelled = {c["selection_record_id"] for c in df.read("closing") if pcbf.cancelled_close(c)}
+    if not cancelled:
+        return []
+    latest = {}
+    for s in df.read("settlement"):
+        latest[s["selection_record_id"]] = s
+    sels = None
+    out = []
+    for rid, s in latest.items():
+        if rid not in cancelled or s["result"] not in ("WIN", "LOSE") or not s["settlement_source"].startswith("polymarket result"):
+            continue
+        if sels is None:
+            sels = {x["selection_record_id"]: x for x in df.read("selection")}
+        sel = sels.get(rid)
+        if not sel:
+            continue
+        st, _cl, err = pcbf.settlement_and_closing(sel, "VOID", None, now, NO_RESULT_VOID + s["result"])
+        if st:
+            out.append(st)
+    if out:
+        print(f"settlement: {len(out)} Polymarket no-result draws voided (a correction row appended for each)")
+    return out
 
 
 def result_targets(df: DataFolder, now: datetime, prepared: dict | None = None) -> list[dict]:

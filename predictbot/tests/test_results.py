@@ -135,6 +135,42 @@ class SettleFromResults(unittest.TestCase):
         self.assertEqual(sorted(w[3] for w in r["waiting"]),
                          ["Polymarket: not resolved yet", "Polymarket: resolved 50-50 (cancelled or tied): settle by hand"])
 
+    def test_a_draw_resolution_on_a_cancellation_priced_game_is_not_a_result_and_earlier_ones_are_voided(self):
+        """28 Nov 2026: Polymarket settles an unplayed soccer game as a draw;
+        Bet9ja voids it. The last pre-kickoff quote shows it (draw 0.97)."""
+        import odds_sources, pcbf
+        early = dict(self.quotes[0])                                             # a normal price the day before
+        late = {**self.quotes[0], "captured_at_utc": "2026-10-07T18:00Z", "probs": [0.015, 0.97, 0.015]}
+        self.assertIn("priced for a cancellation", odds_sources.quote_problem(
+            {**late, "closed": False, "spread": 0.01, "depth": 10000.0, "volume": 40000.0, "price_basis": "midpoint (bid/ask)"}))
+        # an earlier run settled the draw WIN and the sides LOSE from the same resolution
+        sels = {x["selection_record_id"]: x for x in self.df.read("selection")}
+        old = [pcbf.settlement_and_closing(sels[r], "X", None, NOW, "polymarket result soc-alp-bet-2026-10-07")[0]
+               for r in ("sel_e1_0_12", "sel_e1_1_12", "sel_e1_2_12")]
+        self.df.append("settlement", old)
+        closes = [pcbf.closing_record(sels[r], "polymarket", early["url"], datetime(2026, 10, 7, 18, 0, tzinfo=timezone.utc),
+                                      [1 / p for p in late["probs"]], "auto: polymarket capture f.json")[0]
+                  for r in ("sel_e1_0_12", "sel_e1_1_12", "sel_e1_2_12")]
+        self.assertTrue(all(pcbf.cancelled_close(c) for c in closes))
+        self.df.append("closing", closes)
+        # a selection on another game, still unsettled, meets the same resolution now
+        self.df.append("selection", [{**sel("e3", 1, "Draw"), "event_name": "Gamma Town v Delta City"}])
+        q3 = {**late, "url": "https://polymarket.com/sports/x/soc-gam-del-2026-10-07", "outcomes": ["Gamma Town", "Draw", "Delta City"]}
+        r = self.run_results([soccer_event("soc-gam-del-2026-10-07", "Gamma Town", "Delta City", [0, 1, 0])],
+                             [early, late, q3, self.quotes[1]])
+        waiting = {w[0]: w[3] for w in r["waiting"]}
+        self.assertIn("no-result rule", waiting.get("Gamma Town v Delta City", ""))
+        got = self.results_by_selection()
+        self.assertEqual([got[k][0] for k in ("sel_e1_0_12", "sel_e1_1_12", "sel_e1_2_12")], ["VOID", "VOID", "VOID"])
+        self.assertTrue(got["sel_e1_1_12"][1].startswith(workflow.NO_RESULT_VOID) and got["sel_e1_1_12"][1].endswith("WIN"))
+        self.assertNotIn("sel_e3_1_12", got)                                     # the new one waits for a hand settlement
+        rows = self.df.read("settlement")
+        self.assertEqual(len(rows), 6)                                           # the three WIN/LOSE rows stay
+        again = self.run_results([], [early, late, q3, self.quotes[1]])
+        self.assertEqual(again["settled"], 0)                                    # voided once
+        perf = pcbf.performance(self.df.read("selection"), rows, self.df.read("closing"))
+        self.assertEqual(perf["by_tier"]["WATCH"]["with_clv"] if "by_tier" in perf else 0, 0)
+
     def walked(self, url, raw, kickoff="07 Oct 2026, 21:00"):
         run = {"source_key": "oddsportal", "mode": "results", "browser_utc_offset_minutes": 120,
                "captures": [{"role": "result", "capture_status": "RESULT_OK", "source_url": url,

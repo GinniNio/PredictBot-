@@ -403,6 +403,26 @@ def quote_key(q: dict) -> str:
     return f"{q['source']}|{q['url']}|{q['captured_at_utc']}"
 
 
+# 28 Nov 2026: Polymarket's soccer rules settle a game that is cancelled,
+# postponed past its deadline or abandoned as a DRAW ("this market will
+# resolve to Yes"), and traders price that in before kickoff (FC Volendam v
+# FC Eindhoven: draw 0.97 the day before, both wins near 0.01). Bet9ja voids
+# such a game. A three-way quote whose draw is at or above this probability
+# is a price for a cancellation, not for a football result: no benchmark, no
+# close, and a Polymarket "Draw" resolution on it is not a result.
+CANCELLED_DRAW_MIN = 0.5
+
+
+def priced_for_cancellation(q: dict) -> bool:
+    """A Polymarket three-way quote whose draw price says the game will not
+    be played (see CANCELLED_DRAW_MIN)."""
+    try:
+        return (q.get("source") == "polymarket" and len(q.get("outcomes") or []) == 3
+                and q["outcomes"][1] == "Draw" and float(q["probs"][1]) >= CANCELLED_DRAW_MIN)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def quote_problem(q: dict) -> str | None:
     """Why a quote cannot be a benchmark, or None if it can."""
     start, taken = parse_time(q["start_utc"]), parse_time(q["captured_at_utc"])
@@ -425,6 +445,9 @@ def quote_problem(q: dict) -> str | None:
         return None
     if q["source"] != "polymarket":
         return None
+    if priced_for_cancellation(q):
+        return (f"market priced for a cancellation: draw at {q['probs'][1] * 100:.0f}% (Polymarket settles an "
+                "unplayed game as a draw; Bet9ja voids it)")
     if is_placeholder(q):
         return f"untraded market: every price still at the seeded even split with under ${PLACEHOLDER_MAX_VOLUME:.0f} traded"
     if q["spread"] is not None and q["spread"] > MAX_POLYMARKET_SPREAD:
