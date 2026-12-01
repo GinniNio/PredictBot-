@@ -112,7 +112,17 @@ def _read_json(p: Path) -> dict:
 def _write_atomic(p: Path, text: str) -> None:
     tmp = p.with_name(p.name + ".tmp")
     tmp.write_text(text, encoding="utf-8", newline="")
-    os.replace(tmp, p)
+    # 1 Dec 2026: on OneDrive the replace of the session file failed once
+    # with "Access is denied" (the sync client had the file open for a
+    # moment) and the heartbeat thread died with it. A few short retries.
+    for attempt in range(APPEND_ATTEMPTS):
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            if attempt == APPEND_ATTEMPTS - 1:
+                raise
+            time.sleep(APPEND_RETRY_SECONDS)
 
 
 class DataFolder:

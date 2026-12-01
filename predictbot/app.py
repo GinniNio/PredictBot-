@@ -1129,7 +1129,11 @@ def host_name() -> str:
 def heartbeat_loop(stop: threading.Event) -> None:
     taken = False
     while not stop.wait(60):
-        ok = DF.heartbeat(now())
+        try:
+            ok = DF.heartbeat(now())
+        except OSError as exc:        # 1 Dec 2026: a OneDrive lock killed this thread; a missed beat is retried next minute
+            print(f"heartbeat skipped: {type(exc).__name__}: {exc}")
+            continue
         if not ok and not taken:
             print("Another laptop has taken over the data folder; this app is now read-only.")
         taken = not ok
