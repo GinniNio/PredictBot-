@@ -102,6 +102,12 @@ Restarting on the same laptop needs no handover.
 
 The handover is the protection; these checks are guards and indicators, not a guarantee.
 
+## Automatic rechecks and the stake sheet (5 Dec 2026)
+
+A game is priced once: its first capture is the paper record and never changes, so every Performance number stays comparable. Until 5 Dec nothing looked at a priced game again, so Opportunities showed each game's first-ever price and a WATCH could never become a PICK. Now every later Bet9ja capture of an upcoming priced game is run through the full rulebook against the freshest benchmark, and the result is appended to `rechecks/rechecks.csv` (origin `auto`) whenever it differs from the last evaluation: a new Bet9ja price, a moved benchmark, a tier or caution change. Opportunities shows every upcoming row at its latest recheck (the *As of* column), the **Stake sheet** above the shortlist lists PICK singles in kickoff order, at the latest price, including rows an automatic recheck promoted to PICK ("first priced WATCH"), and drops a PICK whose latest recheck no longer clears min odds. Performance has a separate **PICK, rechecked** group: each promoted selection counted once at its first promotion, judged at the rechecked price against the same close. Doubles stay off the sheet until the PICK review at 200 settled.
+
+Pending has a **Near misses** list under "No benchmark yet": for each unbenchmarked fixture, a quote from any source within a day of kickoff that shares one side's name, so a team-name mismatch can be told from a game no sharp market lists.
+
 ## Open-exposure guard and "Your betting" (5 Dec 2026)
 
 The Bets page reads the newest `bet9ja-open-bets-*.json` capture and shows, per fixture, what is open across every ticket (a leg in a 10-leg doubles ticket at unit 3 carries 27: every fold the leg sits in), fixtures where opposing selections of the same market are held on different tickets, fixtures on more open tickets than the cap, and identical duplicate slips. Fixtures are matched on team names plus kickoff date with any leading live score stripped, never on Bet9ja's fixture id. Opportunities shows the same warning on any shortlist or WATCH row whose game is already open. Caps come from an optional `guard.json` in the data folder: `{"max_open_tickets_per_fixture": 3, "max_open_stake_per_fixture": 300}`.

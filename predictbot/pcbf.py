@@ -893,18 +893,20 @@ def probability_metrics(selections: list[dict], settlements: list[dict]) -> dict
 
 
 def performance(selections: list[dict], settlements: list[dict], closings: list[dict],
-                bets: list[dict] | None = None, first_sight: dict | None = None) -> dict:
+                bets: list[dict] | None = None, first_sight: dict | None = None, promotions: dict | None = None) -> dict:
     """Aggregate CLV, ROI, win rate and sample sizes, separately by tier, and
     PICKs by sport / market / odds band / benchmark source. Unit-stake ROI is
     used for every tier so PICK and WATCH are comparable; the notional-stake
     ROI applies to PICKs only (PCBF step 5)."""
     st = {s["selection_record_id"]: s for s in settlements}
     cl = {c["selection_record_id"]: c for c in closings if not seeded_close(c) and not cancelled_close(c)}
+    by_id = {s["selection_record_id"]: s for s in selections}
 
-    def summarise(rows):
+    def summarise(rows, closes=None):
+        closes = cl if closes is None else closes
         settled = [r for r in rows if r["selection_record_id"] in st]
         decided = [r for r in settled if st[r["selection_record_id"]]["result"] in ("WIN", "LOSE")]
-        clvs = [float(cl[r["selection_record_id"]]["clv_pct"]) for r in rows if r["selection_record_id"] in cl]
+        clvs = [float(closes[r["selection_record_id"]]["clv_pct"]) for r in rows if r["selection_record_id"] in closes]
         wins = [r for r in decided if st[r["selection_record_id"]]["result"] == "WIN"]
         unit_pnl = sum(float(r["bookmaker_odds"]) - 1 for r in wins) - (len(decided) - len(wins))
         return {
@@ -919,6 +921,20 @@ def performance(selections: list[dict], settlements: list[dict], closings: list[
     priced = [s for s in selections if s["tier"] in PRICED_TIERS]
     out = {"by_tier": {t: summarise([s for s in selections if s["tier"] == t])
                        for t in ("PICK", "PM_PAPER", "WATCH", "RESEARCH", "REJECTED")}}
+    # Operator, 5 Dec 2026: selections promoted to PICK by an automatic
+    # recheck before kickoff, judged on their own at the rechecked price
+    # (CLV against the same close), each counted once at its first promotion.
+    promoted, pcl = [], {}
+    for rid, rc in (promotions or {}).items():
+        s = by_id.get(rid)
+        if not s or s["tier"] == "PICK" or rc["rechecked_at_utc"] >= (s.get("kickoff_utc") or "9"):
+            continue
+        promoted.append({**s, "bookmaker_odds": rc["rechecked_odds"]})
+        try:
+            pcl[rid] = {"clv_pct": f"{float(rc['rechecked_odds']) / float(cl[rid]['closing_fair_odds']) - 1:.4f}"}
+        except (KeyError, ValueError, ZeroDivisionError):
+            pass
+    out["by_tier"]["PICK, rechecked"] = summarise(promoted, pcl)
     picks = [s for s in priced if s["tier"] == "PICK"]
     notional = [(float(s["stake_notional"]), float(st[s["selection_record_id"]]["return_amount"]))
                 for s in picks if s["selection_record_id"] in st and s.get("stake_notional")]

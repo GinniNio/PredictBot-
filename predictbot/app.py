@@ -356,6 +356,9 @@ def _update_now(steps: list, light: bool = False, fetched: list | None = None, m
     steps[-1] += f" ({r.get('timing', '')})"
     events = {x["selection_id"].rsplit(":", 1)[0] for x in r["records"]}
     msg.append(f"{len(events)} fixtures priced from captured odds pages")
+    if r.get("rechecks"):
+        up = sum(1 for x in r["rechecks"] if x["tier"] == "PICK")
+        msg.append(f"{len(r['rechecks'])} priced selections re-evaluated on fresh captures" + (f", {up} now PICK" if up else ""))
     if r["review"]:
         msg.append(f"{len(r['review'])} matches wait for review")
     if r["closes"]:
@@ -497,16 +500,34 @@ def page_opportunities(msg="") -> str:
     # Stake sheet (operator, 5 Dec 2026): the rows to place, in the order to
     # place them, and nothing else. PICK singles by kickoff; doubles are off
     # until the PICK review at 200 settled; PM_PAPER and WATCH never appear.
-    sheet = [s for s in short if s["tier"] == "PICK" and s["selection_record_id"] not in bets_for]
+    # Live values: each upcoming priced row as its latest automatic recheck
+    # sees it (operator, 5 Dec 2026). The stored first pricing is untouched.
+    live = {s["selection_record_id"]: workflow.live_view(s, rcs.get(s["selection_record_id"])) for s in upcoming}
+    now_tier = lambda s: live[s["selection_record_id"]].get("live_tier") or s["tier"]
+    still_good = lambda s: now_tier(s) == "PICK"
+    sheet = sorted([s for s in upcoming if s["selection_record_id"] not in bets_for
+                    and (s["tier"] == "PICK" and now_tier(s) in ("PICK",) or (s["tier"] != "PICK" and still_good(s)))],
+                   key=lambda s: s["kickoff_utc"])
+    dropped = [s for s in short if s["tier"] == "PICK" and now_tier(s) != "PICK"]
     out.append(f"<h2>Stake sheet ({len(sheet)})</h2>")
     if sheet:
-        out.append("<p>Singles, in kickoff order. Recheck each Bet9ja price first; below min odds, skip it. Doubles stay "
-                   f"off until the PICK review at {pcbf.GATE_PICKS} settled.</p>"
-                   + table(["#", "Kickoff UTC", "Game", "Selection", "Bet9ja", "Min odds", "Stake", "Open on Bet9ja"],
+        def basis(s):
+            v = live[s["selection_record_id"]]
+            if v.get("live_at"):
+                return (f"rechecked {e(v['live_at'][11:16])} UTC against {e(v['benchmark_source'])} "
+                        f"{e((v.get('benchmark_timestamp_utc') or '')[11:16])}" + ("" if s["tier"] == "PICK" else f" (first priced {e(s['tier'])})"))
+            return "first pricing"
+        out.append("<p>Singles, in kickoff order, at the latest price the walkers saw. Recheck each Bet9ja price on the slip; "
+                   f"below min odds, skip it. Doubles stay off until the PICK review at {pcbf.GATE_PICKS} settled.</p>"
+                   + table(["#", "Kickoff UTC", "Game", "Selection", "Bet9ja now", "Min odds", "Stake", "Basis", "Open on Bet9ja"],
                            [[str(n), e(s["kickoff_utc"].replace("T", " ")), e(s["event_name"]), e(s["selection"]),
-                             e(s["bookmaker_odds"]), f"<b>{e(s.get('min_odds') or '')}</b>", "1 unit",
+                             e(live[s["selection_record_id"]]["bookmaker_odds"]),
+                             f"<b>{e(live[s['selection_record_id']].get('min_odds') or '')}</b>", "1 unit", basis(s),
                              guard_note(s)[4:] or "<span class='dim'>nothing</span>"] for n, s in enumerate(sheet, 1)]))
-    else:
+    if dropped:
+        out.append("<p class='dim'>" + e(f"{len(dropped)} PICK row(s) left the sheet: the latest recheck no longer clears min odds "
+                   "or a caution now applies.") + "</p>")
+    if not sheet:
         out.append("<p>Nothing to place: no PICK for an upcoming game" + (", and the shortlist's PM_PAPER rows are paper only"
                    if any(s["tier"] == "PM_PAPER" for s in short) else "") + ". Doubles stay off until the PICK review at "
                    f"{pcbf.GATE_PICKS} settled; WATCH rows are not bets.</p>")
@@ -525,15 +546,18 @@ def page_opportunities(msg="") -> str:
                            [[f"<b class='{s['tier']}'>{s['tier']}</b>", e(s["kickoff_utc"].replace("T", " ")),
                              e(s["sport"]), e(s["event_name"]), e(s["selection"]), e(s["bookmaker_odds"]),
                              pct(float(s["edge_pct"] or 0))] for s in too_late]) + "</details>")
+    watch = [live[s["selection_record_id"]] for s in watch if now_tier(s) != "PICK"]    # promoted rows are on the sheet
     watch.sort(key=watch_gap)
     near = [s for n, s in enumerate(watch) if n < NEAR_TOP or watch_gap(s) <= NEAR_GAP]
     far = watch[len(near):]
-    head = ["Rank"] + OPP_HEAD[:9] + ["Bet9ja must rise", "Benchmark", "Cautions"]
+    head = ["Rank"] + OPP_HEAD[:9] + ["Bet9ja must rise", "Benchmark", "Cautions", "As of"]
     rows = lambda ss, start: [[str(n)] + watch_row(s, bets_for) for n, s in enumerate(ss, start)]
     out.append(f"<h2>WATCH, closest to a PICK ({len(near)} of {len(watch)})</h2><p class='dim'>Ranked best first by "
                "<i>Bet9ja must rise</i>: how much Bet9ja's price would have to go up to reach min odds (+3% edge); "
                "0% means the edge is there and only a caution holds it back. The top "
-               f"{NEAR_TOP}, plus any within {NEAR_GAP:.0%}. Not bets: worth a recheck if Bet9ja's price moves.</p>"
+               f"{NEAR_TOP}, plus any within {NEAR_GAP:.0%}. Prices, edges and cautions are as of the latest automatic "
+               "recheck (<i>As of</i>); the first pricing stays the paper record. A row the recheck promotes to PICK moves "
+               "to the stake sheet. Not bets: worth a recheck if Bet9ja's price moves.</p>"
                + (table(head, rows(near, 1)) if near else "<p>None within reach today.</p>"))
     if far:
         out.append(f"<details><summary>Rest of WATCH ({len(far)}), further from a PICK</summary>" + table(head, rows(far[:300], len(near) + 1)) + "</details>")
@@ -558,7 +582,9 @@ def watch_row(s, bets_for):
     gap = watch_gap(s)
     rise = "<b>0% (caution only)</b>" if gap == 0 else pct(gap)
     r = opp_row(s, None, bets_for)
-    return r[:9] + [rise, r[9], e(s["caution_flags"])]
+    as_of = (f"rechecked {e(s['live_at'][11:16])} UTC" + (f": now {e(s['live_tier'])}" if s.get("live_tier") not in (None, "WATCH") else "")
+             if s.get("live_at") else "<span class='dim'>first pricing</span>")
+    return r[:9] + [rise, r[9], e(s["caution_flags"]), as_of]
 
 
 def page_pending(msg="") -> str:
@@ -636,6 +662,15 @@ def page_pending(msg="") -> str:
                "odds walker, or send these to a chat as a research pack (optional).</p>"
                + table(["Sport", "Fixtures"], [[e(k), v] for k, v in sorted(by_sport.items())], "num"))
     if nob:
+        misses = workflow.near_misses(status, workflow.benchmark_quotes(DF, [DOWNLOADS], now()), now())
+        out.append(f"<details><summary>Near misses ({len(misses)}): a quote from any source within a day of kickoff that shares "
+                   "one side's name</summary><p class='dim'>A team-name mismatch the matcher could not resolve on its own, "
+                   "as opposed to a game no sharp market lists. Accept or reject a pairing on the match review above when "
+                   "it appears there; otherwise this is the list to read before changing a name rule.</p>"
+                   + table(["Game", "Sport", "Kickoff UTC", "Shares", "Quote", "Source", "Quote start"],
+                           [[e(m["game"]), e(m["sport"]), e((m["kickoff_utc"] or "").replace("T", " ")), e(m["shared"]),
+                             e(m["quote"]), f"<a href='{e(m['url'])}'>{e(m['source'])}</a>", e((m["quote_start"] or "").replace("T", " "))]
+                            for m in misses]) + "</details>")
         boxes = "".join(f"<label><input type='checkbox' name='sport' value='{e(k)}' checked> {e(k)}</label> " for k in sorted(by_sport))
         out.append(f"<form method='post' action='/pack'><p>{boxes}</p><button>Create research pack</button> "
                    "<a href='/pack'>open the last pack / paste a reply</a></form>")
@@ -726,7 +761,10 @@ def page_performance(msg="") -> str:
            "<h3>Calibration</h3>",
            table(["Forecast band", "Outcomes", "Mean forecast", "Observed"],
                  [[e(c["bin"]), c["n"], f"{c['mean_forecast']:.3f}", f"{c['observed']:.3f}"] for c in prob["calibration"]], "num"),
-           "<h2>Paper selections</h2>", table(head, rows(perf["by_tier"]), "num"),
+           "<h2>Paper selections</h2><p class='dim'><i>PICK, rechecked</i>: selections first priced below PICK that an "
+           "automatic recheck promoted before kickoff, each counted once at its first promotion and judged at that price "
+           "against the same close (5 Dec 2026). Their first pricing still counts in its own tier.</p>",
+           table(head, rows(perf["by_tier"]), "num"),
            f"<p>PICK notional ROI (₦25 stakes): <b>{pct(perf['pick_notional_roi'])}</b>. Settled PICKs {g['settled_picks']} "
            f"(rulebook review point: {g['needed']}). CLV from {g['true_closes']} closing prices and {g['snapshots']} "
            "pre-kickoff snapshots.</p>"]
@@ -849,7 +887,8 @@ def page_reply_result(res: dict) -> str:
 
 def perf_now():
     return pcbf.performance(DF.read("selection"), DF.read("settlement"), DF.read("closing"), DF.read("bet"),
-                            first_sight=workflow.first_sight(DF, now(), [DOWNLOADS]))
+                            first_sight=workflow.first_sight(DF, now(), [DOWNLOADS]),
+                            promotions=workflow.first_promotions(DF.read("recheck")))
 
 
 def page_selections(query) -> str:

@@ -203,6 +203,60 @@ class AutoBenchmark(unittest.TestCase):
         self.assertEqual({c["snapshot_label"] for c in later["closes"]}, {"closing price"})
         self.assertEqual(len(workflow.auto_benchmark(self.df, at("2026-10-05T18:31:00Z"))["closes"]), 0)
 
+    def test_a_later_capture_rechecks_a_priced_game_and_can_promote_it_to_pick(self):
+        """Operator, 5 Dec 2026: a game is priced once, but every later Bet9ja
+        capture is run through the rulebook again; the result is a recheck
+        row when something moved, the page shows it, and a promotion to
+        PICK goes on the stake sheet and into its own Performance group."""
+        from test_predictbot import OddsPortal
+        page = OddsPortal.page(None, [("b%d" % i, 1.5, 4.5, 6.2, 94.5) for i in range(6)])
+        (self.tmp / "captures" / "public-odds-walk-oddsportal-2026-10-05T16-47.json").write_text(json.dumps(page))
+        def b9(odds, taken, name):
+            w = walker("soccer", [("1x2", odds)], home="France", away="Belgium", fid="9")
+            w["captured_at_utc"] = w["results"][0]["captured_at_utc"] = taken
+            w["results"][0]["fixtures"][0]["kickoff_utc_derived"] = "2026-10-05T18:45:00.000Z"
+            (self.tmp / "captures" / name).write_text(json.dumps(w))
+        b9([1.45, 4.4, 6.5], "2026-10-05T13:30:00.000Z", "bet9ja-allsports-walk-soccer-2026-10-05T13-30-00-000Z.json")
+        first = workflow.auto_benchmark(self.df, at("2026-10-05T17:00:00Z"))
+        home = next(r for r in first["records"] if r["selection_index"] == "0")
+        self.assertEqual((home["tier"], first["rechecks"]), ("WATCH", []))          # 1.45 is under min odds
+        # Bet9ja moves to 1.70 at 17:30; the benchmark is unchanged
+        b9([1.70, 4.4, 6.5], "2026-10-05T17:30:00.000Z", "bet9ja-allsports-walk-soccer-2026-10-05T17-30-00-000Z.json")
+        second = workflow.auto_benchmark(self.df, at("2026-10-05T17:40:00Z"))
+        self.assertEqual(second["records"], [])                                      # never re-priced
+        rcs = {r["selection_record_id"]: r for r in second["rechecks"]}
+        rc = rcs[home["selection_record_id"]]
+        self.assertEqual((rc["tier"], rc["rechecked_odds"], rc["initial_odds"], rc["origin"]), ("PICK", "1.70", "1.45", "auto"))
+        self.assertEqual(len(second["rechecks"]), 1)                                 # the draw and away did not move
+        self.assertEqual(workflow.auto_benchmark(self.df, at("2026-10-05T17:41:00Z"))["rechecks"], [])   # same state: no row
+        live = workflow.live_view(home, workflow.latest_rechecks(self.df)[home["selection_record_id"]])
+        self.assertEqual((live["bookmaker_odds"], live["live_tier"], live["tier"]), ("1.70", "PICK", "WATCH"))
+        promo = workflow.first_promotions(self.df.read("recheck"))
+        self.assertEqual(list(promo), [home["selection_record_id"]])
+        perf = pcbf.performance(self.df.read("selection"), [], [], [], promotions=promo)
+        self.assertEqual(perf["by_tier"]["PICK, rechecked"]["n"], 1)
+        self.assertEqual(perf["by_tier"]["PICK"]["n"], 0)                            # the first pricing stays WATCH
+        # the page: the promoted row is on the stake sheet, not in the WATCH table
+        import app
+        saved = (app.DF, app.DOWNLOADS, app.now)
+        try:
+            app.DF, app.DOWNLOADS, app.now = self.df, self.tmp / "none", lambda: at("2026-10-05T17:42:00Z")
+            html = app.page_opportunities()
+        finally:
+            app.DF, app.DOWNLOADS, app.now = saved
+        self.assertIn("Stake sheet (1)", html)
+        self.assertIn("rechecked 17:40 UTC against oddsportal", html)
+        self.assertIn("first priced WATCH", html)
+
+    def test_near_misses_name_the_quote_that_shares_one_side(self):
+        soccer_day(self.tmp)
+        poly = self.tmp / "captures" / "public-odds-walk-polymarket-2026-10-05T13-56.json"
+        poly.write_text(poly.read_text().replace("T\\u00fcrkiye", "Ottoman Republic"))   # one side no longer matches (JSON-escaped ü)
+        status = workflow.day_status(self.df, self.now)
+        self.assertEqual([r["state"] for r in status["rows"]], ["no benchmark"])
+        misses = workflow.near_misses(status, workflow.benchmark_quotes(self.df, (), self.now), self.now)
+        self.assertEqual([(m["game"], m["shared"], m["source"]) for m in misses], [("Italy v Turkiye", "Italy", "polymarket")])
+
     def test_old_captures_left_out_of_the_day(self):
         soccer_day(self.tmp)
         old = self.tmp / "captures" / "bet9ja-allsports-walk-soccer-2026-09-28T08-00-00-000Z.json"

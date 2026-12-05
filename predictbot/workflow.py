@@ -587,7 +587,7 @@ def auto_benchmark(df: DataFolder, now: datetime, extra_folders=()) -> dict:
     already = {s["selection_id"] for s in existing if s["tier"] in schemas.PRICED_TIERS}
     have_ids = {s["selection_record_id"] for s in existing}
     known_caps = {r["capture_id"] for r in df.read("capture")}
-    caps, records, skipped, review = [], [], [], []
+    caps, records, skipped, review, to_recheck = [], [], [], [], []
     for c in loaded["accepted"]:
         choice = odds_sources.choose_quote(c, quotes, decisions)
         name = f"{c['home']} v {c['away']}"
@@ -603,6 +603,7 @@ def auto_benchmark(df: DataFolder, now: datetime, extra_folders=()) -> dict:
             skipped.append((name, problem, q["url"]))
             continue
         if any(r["selection_id"] in already for r in recs):
+            to_recheck.append((c, q, order, problem, recs))      # priced before: re-evaluated, never re-priced
             continue
         caps.extend(r for r in recs if r["capture_id"] not in known_caps)
         known_caps |= {r["capture_id"] for r in recs}
@@ -618,10 +619,124 @@ def auto_benchmark(df: DataFolder, now: datetime, extra_folders=()) -> dict:
     t2 = _time.perf_counter()
     df.append("capture", caps)
     df.append("selection", records)
+    rechecks = auto_rechecks(df, now, to_recheck, existing, rules, pm_ok)
     closes = snapshot_closes(df, now, quotes)
     t3 = _time.perf_counter()
     return {"quotes": len(quotes), "records": records, "skipped": skipped, "review": review, "closes": closes,
+            "rechecks": rechecks,
             "timing": f"load {t1 - t0:.1f}s, match {t2 - t1:.1f}s, closes {t3 - t2:.1f}s"}
+
+
+AUTO_RECHECK = "auto"                 # origin of a recheck the update wrote (a hand recheck has origin "")
+
+
+def auto_rechecks(df: DataFolder, now: datetime, items, existing: list[dict], rules, pm_ok) -> list[dict]:
+    """Operator, 5 Dec 2026: a game is priced once (its first capture is the
+    paper record and never changes), but every later Bet9ja capture of an
+    upcoming priced game is run through the full rulebook again against the
+    freshest benchmark, and the result is appended to the rechecks ledger
+    when it differs from the last one for that selection (a new Bet9ja
+    price, a moved benchmark, a tier or caution change). Until today a WATCH
+    could never become a PICK, because nothing re-evaluated it: the page
+    showed each game's first-ever price."""
+    if not items:
+        return []
+    latest_priced: dict = {}
+    for s in existing:
+        if s["tier"] in schemas.PRICED_TIERS and s["priced_at_utc"] >= latest_priced.get(s["selection_id"], {}).get("priced_at_utc", ""):
+            latest_priced[s["selection_id"]] = s
+    last = latest_rechecks(df)
+    state = lambda r: (str(r.get("rechecked_odds") or r.get("bookmaker_odds")), str(r.get("benchmark_odds") or ""),
+                       str(r.get("tier") or ""), str(r.get("caution_flags") or ""))
+    out = []
+    for c, q, order, problem, recs in items:
+        kick = parse_kick({"kickoff_utc": c.get("kickoff_utc")})
+        if not kick or kick <= now:
+            continue
+        fields = ["NONE", f"{q['source']} {problem}"] if problem else odds_sources.reply_fields(q, order)
+        priced = pcbf.price_benchmark(recs, fields, now, f"auto-{q['source']}", set(), meta=odds_sources.quote_meta(q),
+                                      rules=rules, pm_picks_allowed=pm_ok)
+        for r in priced:
+            orig = latest_priced.get(r["selection_id"])
+            if not orig:
+                continue
+            prev = last.get(orig["selection_record_id"]) or orig
+            if state(r) == state(prev):
+                continue                                          # nothing moved since the last evaluation
+            cautions = r.get("caution_flags") or ""
+            rec = {"recheck_id": schemas.stable_id("rck", orig["selection_record_id"], r["capture_id"],
+                                                   r.get("benchmark_timestamp_utc") or "", r["tier"], cautions),
+                   "selection_record_id": orig["selection_record_id"], "rechecked_at_utc": pcbf.utc(now),
+                   "initial_odds": orig["bookmaker_odds"], "rechecked_odds": r["bookmaker_odds"],
+                   "fair_odds": r.get("fair_odds") or orig["fair_odds"], "edge_pct": r.get("edge_pct") or "",
+                   "tier": r["tier"], "min_odds": r.get("min_odds") or "",
+                   "note": f"auto: Bet9ja capture {r.get('captured_at_utc') or ''} against {r.get('benchmark_source') or 'no benchmark'}"
+                           + (f" quote {r.get('benchmark_timestamp_utc')}" if r.get("benchmark_timestamp_utc") else "")
+                           + (f"; {cautions}" if cautions else "; no cautions")
+                           + (f"; {r.get('rejection_reason')}" if r.get("rejection_reason") else ""),
+                   "benchmark_source": r.get("benchmark_source") or "", "benchmark_timestamp_utc": r.get("benchmark_timestamp_utc") or "",
+                   "benchmark_odds": r.get("benchmark_odds") or "", "caution_flags": cautions, "capture_id": r["capture_id"],
+                   "rejection_reason": r.get("rejection_reason") or "", "origin": AUTO_RECHECK}
+            out.append(rec)
+            last[orig["selection_record_id"]] = rec
+    df.append("recheck", out)
+    return out
+
+
+def live_view(sel: dict, rc: dict | None) -> dict:
+    """The selection as the latest automatic recheck sees it: the current
+    Bet9ja price, benchmark, edge, tier and cautions. The stored row is
+    untouched; this is for the Opportunities page and the stake sheet."""
+    if not rc or rc.get("origin") != AUTO_RECHECK:
+        return sel
+    return {**sel, "bookmaker_odds": rc["rechecked_odds"], "fair_odds": rc.get("fair_odds") or sel["fair_odds"],
+            "edge_pct": rc.get("edge_pct") or sel["edge_pct"], "min_odds": rc.get("min_odds") or sel.get("min_odds"),
+            "caution_flags": rc.get("caution_flags") or "", "live_tier": rc["tier"], "live_at": rc["rechecked_at_utc"],
+            "benchmark_source": rc.get("benchmark_source") or sel["benchmark_source"],
+            "benchmark_timestamp_utc": rc.get("benchmark_timestamp_utc") or sel["benchmark_timestamp_utc"],
+            "benchmark_odds": rc.get("benchmark_odds") or sel.get("benchmark_odds")}
+
+
+def first_promotions(rechecks: list[dict]) -> dict:
+    """For each selection not priced PICK at first, its first automatic
+    recheck that came out PICK (counted once in Performance, however many
+    later rechecks agreed)."""
+    out: dict = {}
+    for r in sorted(rechecks, key=lambda r: r["rechecked_at_utc"]):
+        if r.get("origin") == AUTO_RECHECK and r["tier"] == "PICK" and r["selection_record_id"] not in out:
+            out[r["selection_record_id"]] = r
+    return out
+
+
+def near_misses(status: dict, quotes, now: datetime, limit: int = 150) -> list[dict]:
+    """Operator, 5 Dec 2026: for each fixture without a benchmark, a quote
+    from any source within a day of its kickoff that shares one side's name
+    with it, so a team-name mismatch can be told from a game no sharp
+    market lists."""
+    rows = []
+    ql = quotes if isinstance(quotes, odds_sources.QuoteList) else odds_sources.QuoteList(quotes)
+    for r in status["rows"]:
+        if r["state"] not in ("no benchmark", "unresolved"):
+            continue
+        c = r["c"]
+        n = len(c.get("outcomes") or [])
+        kick = parse_kick({"kickoff_utc": c.get("kickoff_utc")})
+        if n not in (2, 3) or not kick or kick <= now:
+            continue
+        best = None
+        for group in ql.near(c["sport"], n, kick):
+            q = group[0][1]
+            a, b = q["outcomes"][0], q["outcomes"][-1]
+            hits = [(side, name) for side in (c["home"], c["away"]) for name in (a, b) if odds_sources.side_match(side, name)]
+            if hits and (best is None or q["captured_at_utc"] > best["captured_at_utc"]):
+                best = {**q, "hit": hits[0]}
+        if best:
+            rows.append({"game": f"{c['home']} v {c['away']}", "sport": c["sport"], "kickoff_utc": c["kickoff_utc"],
+                         "source": best["source"], "quote": " v ".join(x for x in (best["outcomes"][0], best["outcomes"][-1])),
+                         "quote_start": best.get("start_utc") or "", "shared": best["hit"][0], "url": best["url"]})
+            if len(rows) >= limit:
+                break
+    return rows
 
 
 FINISHED_PAGE = "closing odds on the finished page:"
