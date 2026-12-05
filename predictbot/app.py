@@ -490,7 +490,7 @@ def page_opportunities(msg="") -> str:
         out.append(f"<p class='err'>{old['fixtures']} fixtures come from captures taken before today (oldest "
                    f"{e(old['oldest_utc'][:16].replace('T', ' '))} UTC, {e(old['oldest_file'])}); "
                    f"{old['earlier_games']} of them were played on an earlier day and are left out of the coverage "
-                   "table. Move old capture files out of captures/ if they should not count.</p>")
+                   "table automatically. Leave the files where they are: settlements and closing prices are read from them.</p>")
     out += ["<h2>Did anything happen today?</h2>", activity_table(t), "<h2>Coverage by sport</h2>", coverage_table(status, t)]
     if pending:
         out.append(f"<p><a href='/pending'>{pending} fixtures wait for a match review</a></p>")
