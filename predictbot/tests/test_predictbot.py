@@ -295,7 +295,7 @@ class Polymarket(unittest.TestCase):
         import odds_sources
         inplay = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.5", "0.5"], "90000",
                                                             "2026-10-05 11:55:00+00", "2026-10-05T12:58:00Z"))[0]
-        thin = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.5", "0.5"], "643",
+        thin = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.44", "0.56"], "643",
                                                           "2026-10-05 13:55:00+00", "2026-10-05T12:58:00Z"))[0]
         wide = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.5", "0.5"], "90000",
                                                           "2026-10-05 13:55:00+00", "2026-10-05T12:58:00Z",
@@ -313,13 +313,16 @@ class Polymarket(unittest.TestCase):
         # price at the even split = no opinion.
         seeded = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.495", "0.505"], "0",
                                                             "2026-10-05 13:55:00+00", "2026-10-05T12:58:00Z"))[0]
-        self.assertTrue(odds_sources.quote_problem(seeded).startswith("untraded market"))
+        self.assertTrue(odds_sources.quote_problem(seeded).startswith("even split"))
         barely = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.495", "0.505"], "12",
                                                             "2026-10-05 13:55:00+00", "2026-10-05T12:58:00Z"))[0]
-        self.assertTrue(odds_sources.quote_problem(barely).startswith("untraded market"))   # 6 Nov: a few dollars is still the seed
-        traded = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.495", "0.505"], "150",
+        self.assertTrue(odds_sources.quote_problem(barely).startswith("even split"))   # 6 Nov: a few dollars is still the seed
+        traded = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.495", "0.505"], "7231",
                                                             "2026-10-05 13:55:00+00", "2026-10-05T12:58:00Z"))[0]
-        self.assertIsNone(odds_sources.quote_problem(traded))     # $100 or more traded at the split: an opinion
+        self.assertIn("$7,231 traded", odds_sources.quote_problem(traded))   # 5 Dec: volume does not make an even split an opinion
+        moved = odds_sources.quotes_from_walk(poly_capture(["A Lennon", "B Tuik"], ["0.47", "0.53"], "150",
+                                                           "2026-10-05 13:55:00+00", "2026-10-05T12:58:00Z"))[0]
+        self.assertIsNone(odds_sources.quote_problem(moved))      # a price that has left the split is an opinion
         self.assertTrue(pcbf.seeded_close({"source": "polymarket", "closing_odds": "1.980/2.020"}))
         self.assertFalse(pcbf.seeded_close({"source": "polymarket", "closing_odds": "1.500/3.000"}))
         self.assertFalse(pcbf.seeded_close({"source": "oddsportal", "closing_odds": "2.000/2.000"}))

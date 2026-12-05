@@ -36,6 +36,12 @@ MIN_POLYMARKET_LIQUIDITY = 5000.0  # USD resting liquidity on the thinnest leg; 
 PLACEHOLDER_TOLERANCE = 0.01       # every midpoint within this of 1/n = still at the seeded even split
 PLACEHOLDER_MAX_VOLUME = 100.0     # USD traded; below this an even-split market is the seed, not an opinion (operator, 6 Nov 2026:
                                    # four markets with a few dollars traded got past the zero-volume rule of 28 Oct)
+# 5 Dec 2026 (operator): the volume condition is dropped. A UTR tennis market
+# sat at exactly 0.50/0.50 (bid 0.49, ask 0.51) with $7,200 traded and priced
+# a 3.70 Bet9ja outsider as an +85% PM_PAPER; a scan of the feed found 140
+# of 228 ITF, 57 of 81 Setka Cup and 13 of 33 UTR two-way markets at the
+# even split. An even split is the market's default, not its opinion,
+# whatever has traded through it.
 SOURCE_PRIORITY = ("pinnacle", "betfair", "oddsportal", "oddschecker", "oddsapi", "polymarket")   # PCBF Mini order; oddsapi added 2026-10-14; betfair (exchange back prices via The Odds API) ranked second by the operator 2026-10-18
 # A Betfair exchange book whose back prices sum outside this range is thin
 # (an unmatched longshot, or one side missing): not a benchmark.
@@ -449,7 +455,9 @@ def quote_problem(q: dict) -> str | None:
         return (f"market priced for a cancellation: draw at {q['probs'][1] * 100:.0f}% (Polymarket settles an "
                 "unplayed game as a draw; Bet9ja voids it)")
     if is_placeholder(q):
-        return f"untraded market: every price still at the seeded even split with under ${PLACEHOLDER_MAX_VOLUME:.0f} traded"
+        vol = q.get("volume") or 0
+        return ("even split: every price still at the seeded 1/n, so the market shows no opinion"
+                + (f" (${vol:,.0f} traded)" if vol >= PLACEHOLDER_MAX_VOLUME else " (untraded)"))
     if q["spread"] is not None and q["spread"] > MAX_POLYMARKET_SPREAD:
         return f"wide market: bid/ask spread {q['spread']:.2f} > {MAX_POLYMARKET_SPREAD:.2f}"
     if q.get("depth") is None:
@@ -462,12 +470,10 @@ def quote_problem(q: dict) -> str | None:
 
 
 def is_placeholder(q: dict) -> bool:
-    """A Polymarket market still at its seeded even price with next to no
-    trade behind it: no opinion, so neither a benchmark nor a close."""
-    probs = q.get("probs") or []
-    if not probs or (q.get("volume") or 0) >= PLACEHOLDER_MAX_VOLUME:
-        return False
-    return seeded_prices(probs)
+    """A Polymarket market still at its seeded even price: no opinion, so
+    neither a benchmark nor a close, whatever volume it shows (5 Dec 2026;
+    until then only under PLACEHOLDER_MAX_VOLUME traded)."""
+    return seeded_prices(q.get("probs") or [])
 
 
 def seeded_prices(probs) -> bool:
