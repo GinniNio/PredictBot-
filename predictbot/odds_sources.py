@@ -454,16 +454,16 @@ def quote_problem(q: dict) -> str | None:
     if priced_for_cancellation(q):
         return (f"market priced for a cancellation: draw at {q['probs'][1] * 100:.0f}% (Polymarket settles an "
                 "unplayed game as a draw; Bet9ja voids it)")
-    if is_placeholder(q):
-        vol = q.get("volume") or 0
-        return ("even split: every price still at the seeded 1/n, so the market shows no opinion"
-                + (f" (${vol:,.0f} traded)" if vol >= PLACEHOLDER_MAX_VOLUME else " (untraded)"))
     if q["spread"] is not None and q["spread"] > MAX_POLYMARKET_SPREAD:
         return f"wide market: bid/ask spread {q['spread']:.2f} > {MAX_POLYMARKET_SPREAD:.2f}"
     if q.get("depth") is None:
         return "market depth unknown: no liquidity figure"
     if q["depth"] < MIN_POLYMARKET_LIQUIDITY:
         return f"shallow market: ${q['depth']:,.0f} liquidity < ${MIN_POLYMARKET_LIQUIDITY:,.0f}"
+    if is_placeholder(q):                 # after the spread and depth checks, which name the more specific fault
+        vol = q.get("volume") or 0
+        return ("even split: every price still at the seeded 1/n, so the market shows no opinion"
+                + (f" (${vol:,.0f} traded)" if vol >= PLACEHOLDER_MAX_VOLUME else " (untraded)"))
     if any(p <= 0 or p >= 1 for p in q["probs"]):
         return "price at 0 or 1"
     return None
