@@ -660,6 +660,8 @@ def auto_rechecks(df: DataFolder, now: datetime, items, existing: list[dict], ru
             orig = latest_priced.get(r["selection_id"])
             if not orig:
                 continue
+            if not r.get("edge_pct") or not r.get("fair_odds"):
+                continue      # the fresh quote is unusable (thin, closed, cancellation-priced): the last evaluation stands
             prev = last.get(orig["selection_record_id"]) or orig
             if state(r) == state(prev):
                 continue                                          # nothing moved since the last evaluation

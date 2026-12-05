@@ -229,6 +229,11 @@ class AutoBenchmark(unittest.TestCase):
         self.assertEqual((rc["tier"], rc["rechecked_odds"], rc["initial_odds"], rc["origin"]), ("PICK", "1.70", "1.45", "auto"))
         self.assertEqual(len(second["rechecks"]), 1)                                 # the draw and away did not move
         self.assertEqual(workflow.auto_benchmark(self.df, at("2026-10-05T17:41:00Z"))["rechecks"], [])   # same state: no row
+        # the benchmark page becomes unusable (one bookmaker left): no recheck row, no error; the last evaluation stands
+        thin = OddsPortal.page(None, [("b0", 1.5, 4.5, 6.2, 94.5)])
+        thin["captures"][0]["captured_at_utc"] = "2026-10-05T17:45:00Z"
+        (self.tmp / "captures" / "public-odds-walk-oddsportal-2026-10-05T17-45.json").write_text(json.dumps(thin))
+        self.assertEqual(workflow.auto_benchmark(self.df, at("2026-10-05T17:46:00Z"))["rechecks"], [])
         live = workflow.live_view(home, workflow.latest_rechecks(self.df)[home["selection_record_id"]])
         self.assertEqual((live["bookmaker_odds"], live["live_tier"], live["tier"]), ("1.70", "PICK", "WATCH"))
         promo = workflow.first_promotions(self.df.read("recheck"))
