@@ -494,6 +494,22 @@ def page_opportunities(msg="") -> str:
     out += ["<h2>Did anything happen today?</h2>", activity_table(t), "<h2>Coverage by sport</h2>", coverage_table(status, t)]
     if pending:
         out.append(f"<p><a href='/pending'>{pending} fixtures wait for a match review</a></p>")
+    # Stake sheet (operator, 5 Dec 2026): the rows to place, in the order to
+    # place them, and nothing else. PICK singles by kickoff; doubles are off
+    # until the PICK review at 200 settled; PM_PAPER and WATCH never appear.
+    sheet = [s for s in short if s["tier"] == "PICK" and s["selection_record_id"] not in bets_for]
+    out.append(f"<h2>Stake sheet ({len(sheet)})</h2>")
+    if sheet:
+        out.append("<p>Singles, in kickoff order. Recheck each Bet9ja price first; below min odds, skip it. Doubles stay "
+                   f"off until the PICK review at {pcbf.GATE_PICKS} settled.</p>"
+                   + table(["#", "Kickoff UTC", "Game", "Selection", "Bet9ja", "Min odds", "Stake", "Open on Bet9ja"],
+                           [[str(n), e(s["kickoff_utc"].replace("T", " ")), e(s["event_name"]), e(s["selection"]),
+                             e(s["bookmaker_odds"]), f"<b>{e(s.get('min_odds') or '')}</b>", "1 unit",
+                             guard_note(s)[4:] or "<span class='dim'>nothing</span>"] for n, s in enumerate(sheet, 1)]))
+    else:
+        out.append("<p>Nothing to place: no PICK for an upcoming game" + (", and the shortlist's PM_PAPER rows are paper only"
+                   if any(s["tier"] == "PM_PAPER" for s in short) else "") + ". Doubles stay off until the PICK review at "
+                   f"{pcbf.GATE_PICKS} settled; WATCH rows are not bets.</p>")
     out.append(f"<h2>Shortlist ({len(short)})</h2>")
     if short:
         out.append(table(OPP_HEAD, [opp_row(s, rcs.get(s["selection_record_id"]), bets_for) for s in short]))
