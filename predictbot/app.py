@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import html
 import json
+from decimal import Decimal
 import os
 import re
 import socket
@@ -35,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import feeds  # noqa: E402
 import odds_sources  # noqa: E402
+import betting  # noqa: E402
 import pcbf  # noqa: E402
 import schemas  # noqa: E402
 import tickets  # noqa: E402
@@ -429,9 +431,31 @@ def opp_row(s, rc, bets_for):
     src = f"<a href='{e(s['benchmark_url'])}'>{e(s['benchmark_source'])}</a>"
     basis = e(s.get("price_basis") or "")
     return [f"<b class='{s['tier']}'>{s['tier']}</b>", e(s["kickoff_utc"].replace("T", " ")), e(s["sport"]),
-            e(s["event_name"]), e(s["selection"]), e(s["bookmaker_odds"]), f"<b>{e(mn)}</b>", e(s["fair_odds"]),
+            e(s["event_name"]) + guard_note(s), e(s["selection"]), e(s["bookmaker_odds"]), f"<b>{e(mn)}</b>", e(s["fair_odds"]),
             pct(float(s["edge_pct"])), f"{src}<br><span class='dim'>{times}<br>{basis}</span>", recheck,
             "bet logged" if rid in bets_for else f"<a href='/bets?rid={e(rid)}'>record bet</a>"]
+
+
+GUARD: dict = {}            # open exposure from the newest open-bets capture, refreshed when Opportunities loads
+
+
+def guard_note(s: dict) -> str:
+    """What is already open on Bet9ja for this selection's game, if anything
+    (the Open-Exposure Guard, operator 5 Dec 2026): a warning before the
+    stake, not after."""
+    f = betting.exposure_for(GUARD, s.get("event_name", ""), s.get("kickoff_utc", ""))
+    if not f:
+        return ""
+    n = pcbf.MARKETS[s["market"]]["outcomes"] if s.get("market") in pcbf.MARKETS else 2
+    opp = betting.opposes(f, s.get("market", ""), s.get("selection_index"), n)
+    held = ", ".join(f"{side['selection']} {betting.num(side['stake'])}" for side in f["sides"].values())
+    cls = "err" if opp or f["flags"] else "dim"
+    text = f"open on Bet9ja: {betting.num(f['stake'])} on {len(f['tickets'])} ticket{'s' if len(f['tickets']) != 1 else ''} ({held})"
+    if opp:
+        text += "; an opposing selection is held: staking this hedges yourself"
+    elif f["flags"]:
+        text += "; " + "; ".join(f["flags"])
+    return f"<br><b class='{cls}'>{e(text)}</b>"
 
 
 OPP_HEAD = ["Tier", "Kickoff UTC", "Sport", "Game", "Selection", "Bet9ja", "Min odds", "Fair", "Edge",
@@ -441,6 +465,8 @@ OPP_HEAD = ["Tier", "Kickoff UTC", "Sport", "Game", "Selection", "Bet9ja", "Min 
 def page_opportunities(msg="") -> str:
     t = now()
     status = current_status()
+    GUARD.clear()
+    GUARD.update(betting.open_exposure(DF, t, workflow.ticket_captures(DF, [DOWNLOADS])))
     sels = DF.read("selection")
     rcs = workflow.latest_rechecks(DF)
     bets_for = {b["selection_record_id"] for b in DF.read("bet")}
@@ -875,8 +901,80 @@ def page_bets(msg="", rid="") -> str:
             f"<input name='placed' value='{pcbf.utc(now())}'> <input name='ticket' placeholder='Bet9ja ticket ID'> "
             "<button>Save bet</button></form></details>")
     rec += betting_tables(workflow.betting_breakdown(DF, tk, [DOWNLOADS])) if tk else ""
-    return ((f"<p class='msg'>{e(msg)}</p>" if msg else "") + head + bt
-            + ("<h2>Legs on logged games that are not bets</h2>" + acc if acc else "") + rec + form)
+    caps = workflow.ticket_captures(DF, [DOWNLOADS])
+    guard = guard_section(betting.open_exposure(DF, now(), caps)) if tk else ""
+    yours = patterns_section(betting.patterns(DF, tk, sync["legs"], now())) if tk else ""
+    return ((f"<p class='msg'>{e(msg)}</p>" if msg else "") + guard + head + bt
+            + ("<h2>Legs on logged games that are not bets</h2>" + acc if acc else "") + rec + yours + form)
+
+
+def guard_section(g: dict) -> str:
+    """Open exposure on Bet9ja: per fixture, opposing sides, caps, duplicates."""
+    if not g["captured"]:
+        return ("<h2>Open exposure (guard)</h2><p class='dim'>No open-bets capture yet. Press <b>Capture open bets</b> in "
+                "the Bet9ja capture extension on My Bets; the guard reads the newest one.</p>")
+    age = f"{g['age_hours']:.1f} h old" if g["age_hours"] is not None else ""
+    stale = g["age_hours"] is not None and g["age_hours"] > 12
+    cap = g["settings"]
+    rows = []
+    for f in g["fixtures"]:
+        sides = "; ".join(f"{side['selection']} ({side['market']}) {betting.num(side['stake'])}" for side in f["sides"].values())
+        flags = "<br>".join(f"<b class='err'>{e(x)}</b>" for x in f["flags"])
+        rows.append([e(f["game"]), e(pcbf.utc(f["kick"])[:16].replace("T", " ")) if f["kick"] else "", len(f["tickets"]),
+                     betting.num(f["stake"]), e(sides), flags])
+    flagged = sum(1 for f in g["fixtures"] if f["flags"])
+    dups = "".join(f"<li>{len(grp)} identical slips: " + ", ".join(f"{e(t['id'])} ({e(t['placed_raw'])}, {betting.num(t['stake'])})" for t in grp)
+                   + "</li>" for grp in g["duplicates"])
+    return (f"<h2>Open exposure (guard)</h2><p>From the open-bets capture of {e(g['captured'][:16].replace('T', ' '))} UTC"
+            f" ({age}){' <b class=err>: capture again before staking, this is stale</b>' if stale else ''}: "
+            f"{g['open_tickets']} open tickets, {betting.num(g['open_stake'])} staked, {len(g['fixtures'])} fixtures, "
+            f"{flagged} flagged. Stake per fixture counts every fold a leg sits in (a leg in a 10-leg doubles ticket at "
+            f"unit 3 carries 27). Caps: {cap['max_open_tickets_per_fixture']} open tickets per fixture"
+            + (f", {betting.num(Decimal(str(cap['max_open_stake_per_fixture'])))} open stake per fixture" if cap.get("max_open_stake_per_fixture") else "")
+            + f" (set in <code>{betting.GUARD_FILE}</code> in the data folder). Opportunities shows the same warning on any "
+              "shortlist or WATCH row whose game is already open.</p>"
+            + (f"<p class='err'>Duplicate slips:</p><ul>{dups}</ul>" if dups else "")
+            + "<details" + (" open" if flagged else "") + f"><summary>Open fixtures ({len(g['fixtures'])}; flagged first)</summary>"
+            + table(["Game", "Kickoff UTC", "Tickets", "Open stake", "Sides held", "Flags"],
+                    sorted(rows, key=lambda r: (not r[5], -float(r[3].replace(',', ''))))[:200], "num") + "</details>")
+
+
+def patterns_section(p: dict) -> str:
+    """Your betting: realised results with stake-weighted CLV beside them."""
+    clv = lambda r: (pct(r["wclv"] / 100) if r.get("wclv") is not None else "") + (
+        f" <span class='dim'>({r['clv_cover']:.0%})</span>" if r.get("clv_cover") else "")
+    pnl = lambda r: f"<b class='{'pos' if r['pnl'] > 0 else 'neg' if r['pnl'] < 0 else ''}'>{betting.num(r['pnl'])}</b>"
+    roi = lambda r: pct(r["roi"], 0) if r.get("roi") is not None else ""
+    leak = lambda r: f"{r['leak_share']:.0%}" if r.get("leak_share") is not None else ""
+    head = ["", "Tickets", "Settled", "Won", "Staked", "Returned", "P&L", "ROI", "CLV (cover)", "Stake on unpriced or WATCH legs"]
+    shape_rows = [[e(r["key"]), r["tickets"], r["settled"], r["won"], betting.num(r["staked"]), betting.num(r["returned"]),
+                   pnl(r), roi(r), clv(r), leak(r)] for r in p["by_shape"]]
+    fold_rows = [[e(r["fold"]), e(r["tier"]), betting.num(r["stake"]), clv(r)] for r in p["by_fold_tier"]]
+    tier_rows = [[e(r["key"]), r["tickets"], r["settled"], r["won"], betting.num(r["staked"]), betting.num(r["returned"]),
+                  pnl(r), roi(r), clv(r)] for r in p["by_tier"]]
+    block_rows = [[e(r["key"]), r["tickets"], betting.num(r["leg_stake"]), leak(r), clv(r), r["settled"], pnl(r), roi(r)]
+                  for r in p["by_block"]]
+    h = p["hedge_total"]
+    hedge_rows = [[e(x["game"]), e(x["market"]), e(" / ".join(x["sides"].values())), len(x["tickets"]), betting.num(x["stake"]),
+                   betting.num(x["singles_pnl"]) if x["singles_settled"] else ""] for x in p["hedges"]]
+    after_rows = [[e(r["key"]), r["days"], r["tickets"], betting.num(r["stake"]), betting.num(r["mean_stake"]), leak(r), clv(r)]
+                  for r in p["after"]]
+    return ("<h2>Your betting</h2><p class='dim'>" + e(p["clv_note"]) + " ROI is what happened; CLV is whether the price "
+            "was good. With few settled tickets, trust CLV first. 'Unpriced or WATCH legs' is the share of stake on legs the "
+            "rulebook never offered as bets.</p>"
+            "<h3>By ticket shape</h3>" + table(head, shape_rows, "num")
+            + "<h3>Stake by fold and the tier of the leg</h3><p class='dim'>A negative-CLV leg in a double or treble multiplies its "
+              "drag; this is where that stake sits.</p>" + table(["Fold", "Leg tier", "Stake carried", "CLV (cover)"], fold_rows, "num")
+            + "<h3>Singles on logged games, by the tier staked</h3>" + table(head[:9], tier_rows, "num")
+            + "<h3>By time of day placed (Bet9ja page time)</h3><p class='dim'>A discipline measure, not a luck table: when the "
+              "unpriced share is high and CLV low, that is the session that leaks.</p>"
+            + table(["Block", "Tickets", "Leg stake", "Unpriced or WATCH share", "CLV (cover)", "Settled", "P&L", "ROI"], block_rows, "num")
+            + f"<h3>Self-hedging</h3><p>Fixtures where opposing selections of the same market were held on different tickets: "
+              f"<b>{h['fixtures']}</b>, carrying {betting.num(h['stake'])} of stake; singles part P&amp;L on the {h['singles_settled']} "
+              f"settled ones <b>{betting.num(h['singles_pnl'])}</b>. Each such fixture pays Bet9ja's margin once per side.</p>"
+            + (table(["Game", "Market", "Sides held", "Tickets", "Stake carried", "Singles P&L"], hedge_rows, "num") if hedge_rows else "")
+            + "<h3>Staking after a losing day against after a winning day</h3>"
+            + table(["", "Days", "Tickets", "Stake", "Mean stake per ticket", "Unpriced or WATCH share", "CLV (cover)"], after_rows, "num"))
 
 
 def betting_tables(b: dict) -> str:

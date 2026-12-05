@@ -102,6 +102,12 @@ Restarting on the same laptop needs no handover.
 
 The handover is the protection; these checks are guards and indicators, not a guarantee.
 
+## Open-exposure guard and "Your betting" (5 Dec 2026)
+
+The Bets page reads the newest `bet9ja-open-bets-*.json` capture and shows, per fixture, what is open across every ticket (a leg in a 10-leg doubles ticket at unit 3 carries 27: every fold the leg sits in), fixtures where opposing selections of the same market are held on different tickets, fixtures on more open tickets than the cap, and identical duplicate slips. Fixtures are matched on team names plus kickoff date with any leading live score stripped, never on Bet9ja's fixture id. Opportunities shows the same warning on any shortlist or WATCH row whose game is already open. Caps come from an optional `guard.json` in the data folder: `{"max_open_tickets_per_fixture": 3, "max_open_stake_per_fixture": 300}`.
+
+"Your betting" (same page) is a deterministic read of every captured ticket: results by ticket shape, stake by fold and by the tier of the leg, linked singles by the tier staked, time of day placed as a discipline measure (share of stake on legs the rulebook never offered, not ROI), self-hedging cost, and staking after a losing day against after a winning day. Every breakdown carries the stake-weighted closing line value of its legs next to the realised ROI; with few settled tickets the CLV is the number to trust. Nothing here changes a pricing rule and nothing places a bet.
+
 ## Data folder (synced, not in git)
 
 | Path | Contents |
