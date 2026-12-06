@@ -548,11 +548,26 @@ def page_opportunities(msg="") -> str:
                              pct(float(s["edge_pct"] or 0))] for s in too_late]) + "</details>")
     watch = [live[s["selection_record_id"]] for s in watch if now_tier(s) != "PICK"]    # promoted rows are on the sheet
     watch.sort(key=watch_gap)
+    # One row per game (operator, 6 Dec 2026): the side nearest a PICK stands
+    # for the fixture; the other priced sides are named under it. Every side
+    # stays in the ledger and the recheck loop.
+    by_game, others = {}, {}
+    for s in watch:
+        key = s["selection_id"].rsplit(":", 1)[0]
+        if key in by_game:
+            others.setdefault(key, []).append(f"{s['selection']} needs {pct(watch_gap(s))}")
+        else:
+            by_game[key] = s
+    for key, s in by_game.items():
+        if key in others:
+            s["other_sides"] = "; ".join(others[key])
+    watch = list(by_game.values())
     near = [s for n, s in enumerate(watch) if n < NEAR_TOP or watch_gap(s) <= NEAR_GAP]
     far = watch[len(near):]
     head = ["Rank"] + OPP_HEAD[:9] + ["Bet9ja must rise", "Benchmark", "Cautions", "As of"]
     rows = lambda ss, start: [[str(n)] + watch_row(s, bets_for) for n, s in enumerate(ss, start)]
-    out.append(f"<h2>WATCH, closest to a PICK ({len(near)} of {len(watch)})</h2><p class='dim'>Ranked best first by "
+    out.append(f"<h2>WATCH, closest to a PICK ({len(near)} of {len(watch)} games)</h2><p class='dim'>One row per game, "
+               "the side nearest a PICK; its other priced sides are named under the selection and are not bets. Ranked best first by "
                "<i>Bet9ja must rise</i>: how much Bet9ja's price would have to go up to reach min odds (+3% edge); "
                "0% means the edge is there and only a caution holds it back. The top "
                f"{NEAR_TOP}, plus any within {NEAR_GAP:.0%}. Prices, edges and cautions are as of the latest automatic "
@@ -584,6 +599,8 @@ def watch_row(s, bets_for):
     r = opp_row(s, None, bets_for)
     as_of = (f"rechecked {e(s['live_at'][11:16])} UTC" + (f": now {e(s['live_tier'])}" if s.get("live_tier") not in (None, "WATCH") else "")
              if s.get("live_at") else "<span class='dim'>first pricing</span>")
+    if s.get("other_sides"):
+        r[4] += f"<br><span class='dim'>other sides, not bets: {e(s['other_sides'])}</span>"
     return r[:9] + [rise, r[9], e(s["caution_flags"]), as_of]
 
 
