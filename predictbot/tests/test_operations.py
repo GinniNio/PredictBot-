@@ -252,6 +252,20 @@ class AutoBenchmark(unittest.TestCase):
         self.assertIn("Stake sheet (1)", html)
         self.assertIn("rechecked 17:40 UTC against oddsportal", html)
         self.assertIn("first priced WATCH", html)
+        self.assertEqual((live["price_basis"], live["benchmark_captured_utc"], live["bet9ja_captured_utc"]),
+                         (home["price_basis"], live["benchmark_timestamp_utc"], "2026-10-05T17:30Z"))
+        # Bet9ja drops back to 1.45: the promotion lapses, the row is WATCH again and the sheet is empty
+        b9([1.45, 4.4, 6.5], "2026-10-05T17:50:00.000Z", "bet9ja-allsports-walk-soccer-2026-10-05T17-50-00-000Z.json")
+        third = workflow.auto_benchmark(self.df, at("2026-10-05T17:52:00Z"))
+        self.assertEqual([r["tier"] for r in third["rechecks"]], ["WATCH"])
+        try:
+            app.DF, app.DOWNLOADS, app.now = self.df, self.tmp / "none", lambda: at("2026-10-05T17:53:00Z")
+            html = app.page_opportunities()
+        finally:
+            app.DF, app.DOWNLOADS, app.now = saved
+        self.assertIn("Stake sheet (0)", html)
+        self.assertIn("Bet9ja price from 2026-10-05 17:50 UTC", html)
+        self.assertEqual(len(workflow.first_promotions(self.df.read("recheck"))), 1)   # counted once, at first promotion
 
     def test_near_misses_name_the_quote_that_shares_one_side(self):
         soccer_day(self.tmp)

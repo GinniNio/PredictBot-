@@ -656,6 +656,7 @@ def auto_rechecks(df: DataFolder, now: datetime, items, existing: list[dict], ru
         fields = ["NONE", f"{q['source']} {problem}"] if problem else odds_sources.reply_fields(q, order)
         priced = pcbf.price_benchmark(recs, fields, now, f"auto-{q['source']}", set(), meta=odds_sources.quote_meta(q),
                                       rules=rules, pm_picks_allowed=pm_ok)
+        taken = {cap["selection_id"]: cap.get("captured_at_utc") or "" for cap in recs}   # the Bet9ja capture time
         for r in priced:
             orig = latest_priced.get(r["selection_id"])
             if not orig:
@@ -678,7 +679,9 @@ def auto_rechecks(df: DataFolder, now: datetime, items, existing: list[dict], ru
                            + (f"; {r.get('rejection_reason')}" if r.get("rejection_reason") else ""),
                    "benchmark_source": r.get("benchmark_source") or "", "benchmark_timestamp_utc": r.get("benchmark_timestamp_utc") or "",
                    "benchmark_odds": r.get("benchmark_odds") or "", "caution_flags": cautions, "capture_id": r["capture_id"],
-                   "rejection_reason": r.get("rejection_reason") or "", "origin": AUTO_RECHECK}
+                   "rejection_reason": r.get("rejection_reason") or "", "origin": AUTO_RECHECK,
+                   "price_basis": r.get("price_basis") or "", "benchmark_url": r.get("benchmark_url") or "",
+                   "bet9ja_captured_utc": taken.get(r["selection_id"], "")}
             out.append(rec)
             last[orig["selection_record_id"]] = rec
     df.append("recheck", out)
@@ -691,12 +694,19 @@ def live_view(sel: dict, rc: dict | None) -> dict:
     untouched; this is for the Opportunities page and the stake sheet."""
     if not rc or rc.get("origin") != AUTO_RECHECK:
         return sel
+    # 6 Dec 2026: every benchmark field moves together (source, quote time,
+    # basis, url); the first page mixed a Polymarket recheck with the
+    # original Odds API basis text and the original's capture time.
+    ts = rc.get("benchmark_timestamp_utc") or sel["benchmark_timestamp_utc"]
     return {**sel, "bookmaker_odds": rc["rechecked_odds"], "fair_odds": rc.get("fair_odds") or sel["fair_odds"],
             "edge_pct": rc.get("edge_pct") or sel["edge_pct"], "min_odds": rc.get("min_odds") or sel.get("min_odds"),
             "caution_flags": rc.get("caution_flags") or "", "live_tier": rc["tier"], "live_at": rc["rechecked_at_utc"],
             "benchmark_source": rc.get("benchmark_source") or sel["benchmark_source"],
-            "benchmark_timestamp_utc": rc.get("benchmark_timestamp_utc") or sel["benchmark_timestamp_utc"],
-            "benchmark_odds": rc.get("benchmark_odds") or sel.get("benchmark_odds")}
+            "benchmark_timestamp_utc": ts, "benchmark_captured_utc": ts,
+            "benchmark_odds": rc.get("benchmark_odds") or sel.get("benchmark_odds"),
+            "price_basis": rc.get("price_basis") or ("" if rc.get("benchmark_source") else sel.get("price_basis", "")),
+            "benchmark_url": rc.get("benchmark_url") or sel.get("benchmark_url", ""),
+            "bet9ja_captured_utc": rc.get("bet9ja_captured_utc") or ""}
 
 
 def first_promotions(rechecks: list[dict]) -> dict:

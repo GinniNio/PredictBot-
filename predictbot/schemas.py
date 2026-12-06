@@ -67,7 +67,7 @@ RECHECK = {
     "required": ["recheck_id", "selection_record_id", "rechecked_at_utc", "initial_odds", "rechecked_odds",
                  "fair_odds", "edge_pct", "tier"],
     "optional": ["min_odds", "note", "benchmark_source", "benchmark_timestamp_utc", "benchmark_odds", "caution_flags",
-                 "capture_id", "rejection_reason", "origin"],
+                 "capture_id", "rejection_reason", "origin", "price_basis", "benchmark_url", "bet9ja_captured_utc"],
 }
 
 # Operator decision on a fuzzy or ambiguous benchmark match.

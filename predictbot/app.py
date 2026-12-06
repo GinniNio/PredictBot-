@@ -505,10 +505,15 @@ def page_opportunities(msg="") -> str:
     live = {s["selection_record_id"]: workflow.live_view(s, rcs.get(s["selection_record_id"])) for s in upcoming}
     now_tier = lambda s: live[s["selection_record_id"]].get("live_tier") or s["tier"]
     still_good = lambda s: now_tier(s) == "PICK"
+    # The shortlist is the live view too: a PICK or PM_PAPER whose latest
+    # recheck fell below min odds leaves it and is shown among the WATCH rows.
+    demoted = [s for s in short if now_tier(s) not in ("PICK", "PM_PAPER")]
+    short = [live[s["selection_record_id"]] for s in short if now_tier(s) in ("PICK", "PM_PAPER")]
+    watch = watch + demoted
     sheet = sorted([s for s in upcoming if s["selection_record_id"] not in bets_for
                     and (s["tier"] == "PICK" and now_tier(s) in ("PICK",) or (s["tier"] != "PICK" and still_good(s)))],
                    key=lambda s: s["kickoff_utc"])
-    dropped = [s for s in short if s["tier"] == "PICK" and now_tier(s) != "PICK"]
+    dropped = [s for s in demoted if s["tier"] == "PICK"]
     out.append(f"<h2>Stake sheet ({len(sheet)})</h2>")
     if sheet:
         def basis(s):
@@ -531,7 +536,9 @@ def page_opportunities(msg="") -> str:
         out.append("<p>Nothing to place: no PICK for an upcoming game" + (", and the shortlist's PM_PAPER rows are paper only"
                    if any(s["tier"] == "PM_PAPER" for s in short) else "") + ". Doubles stay off until the PICK review at "
                    f"{pcbf.GATE_PICKS} settled; WATCH rows are not bets.</p>")
-    out.append(f"<h2>Shortlist ({len(short)})</h2>")
+    out.append(f"<h2>Shortlist ({len(short)})</h2>"
+               + (f"<p class='dim'>{len(demoted)} row(s) first priced PICK or PM_PAPER now sit in WATCH: their latest recheck "
+                  "fell below min odds or picked up a caution.</p>" if demoted else ""))
     if short:
         out.append(table(OPP_HEAD, [opp_row(s, rcs.get(s["selection_record_id"]), bets_for) for s in short]))
         out.append("<p class='dim'>Min odds: the lowest Bet9ja price that still clears the +3% edge at this fair "
@@ -597,7 +604,9 @@ def watch_row(s, bets_for):
     gap = watch_gap(s)
     rise = "<b>0% (caution only)</b>" if gap == 0 else pct(gap)
     r = opp_row(s, None, bets_for)
+    b9 = (s.get("bet9ja_captured_utc") or "")[:16].replace("T", " ")
     as_of = (f"rechecked {e(s['live_at'][11:16])} UTC" + (f": now {e(s['live_tier'])}" if s.get("live_tier") not in (None, "WATCH") else "")
+             + (f"<br><span class='dim'>Bet9ja price from {e(b9)} UTC</span>" if b9 else "")
              if s.get("live_at") else "<span class='dim'>first pricing</span>")
     if s.get("other_sides"):
         r[4] += f"<br><span class='dim'>other sides, not bets: {e(s['other_sides'])}</span>"
