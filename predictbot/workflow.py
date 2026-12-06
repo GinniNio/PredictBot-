@@ -661,9 +661,29 @@ def auto_rechecks(df: DataFolder, now: datetime, items, existing: list[dict], ru
             orig = latest_priced.get(r["selection_id"])
             if not orig:
                 continue
-            if not r.get("edge_pct") or not r.get("fair_odds"):
-                continue      # the fresh quote is unusable (thin, closed, cancellation-priced): the last evaluation stands
             prev = last.get(orig["selection_record_id"]) or orig
+            if not r.get("edge_pct") or not r.get("fair_odds"):
+                # The fresh quote is unusable (thin, closed, cancellation-priced).
+                # With Bet9ja unchanged there is nothing to judge; a Bet9ja move is
+                # judged against the last fair price, and under that rule a tier
+                # can only be kept or lowered, never raised.
+                if str(r["bookmaker_odds"]) == str(prev.get("rechecked_odds") or prev.get("bookmaker_odds")):
+                    continue
+                try:
+                    held = pcbf.recheck({**orig, "fair_odds": prev.get("fair_odds") or orig["fair_odds"],
+                                         "fair_prob": "", "tier": prev.get("tier") or orig["tier"]},
+                                        float(r["bookmaker_odds"]), now)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    continue
+                r = {**r, "fair_odds": held["fair_odds"], "edge_pct": held["edge_pct"], "tier": held["tier"],
+                     "min_odds": held["min_odds"], "benchmark_source": prev.get("benchmark_source") or orig["benchmark_source"],
+                     "benchmark_timestamp_utc": prev.get("benchmark_timestamp_utc") or orig["benchmark_timestamp_utc"],
+                     "benchmark_odds": prev.get("benchmark_odds") or orig.get("benchmark_odds") or "",
+                     "caution_flags": f"benchmark unusable now ({r.get('rejection_reason') or 'no usable quote'}); "
+                                      "edge at the last fair price",
+                     "price_basis": prev.get("price_basis") or orig.get("price_basis") or "",
+                     "benchmark_url": prev.get("benchmark_url") or orig.get("benchmark_url") or "",
+                     "rejection_reason": ""}
             if state(r) == state(prev):
                 continue                                          # nothing moved since the last evaluation
             cautions = r.get("caution_flags") or ""

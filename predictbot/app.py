@@ -568,6 +568,17 @@ def page_opportunities(msg="") -> str:
     for key, s in by_game.items():
         if key in others:
             s["other_sides"] = "; ".join(others[key])
+    # The game's row carries the latest recheck of any of its sides, so a
+    # game re-evaluated this morning never reads "first pricing".
+    latest_by_game: dict = {}
+    for s in watch:
+        key = s["selection_id"].rsplit(":", 1)[0]
+        if s.get("live_at") and s["live_at"] > latest_by_game.get(key, {}).get("live_at", ""):
+            latest_by_game[key] = s
+    for key, s in by_game.items():
+        other = latest_by_game.get(key)
+        if other is not None and not s.get("live_at"):
+            s["live_at"], s["bet9ja_captured_utc"] = other["live_at"], other.get("bet9ja_captured_utc", "")
     watch = list(by_game.values())
     near = [s for n, s in enumerate(watch) if n < NEAR_TOP or watch_gap(s) <= NEAR_GAP]
     far = watch[len(near):]

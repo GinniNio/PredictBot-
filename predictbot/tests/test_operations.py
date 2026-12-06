@@ -214,7 +214,7 @@ class AutoBenchmark(unittest.TestCase):
         def b9(odds, taken, name):
             w = walker("soccer", [("1x2", odds)], home="France", away="Belgium", fid="9")
             w["captured_at_utc"] = w["results"][0]["captured_at_utc"] = taken
-            w["results"][0]["fixtures"][0]["kickoff_utc_derived"] = "2026-10-05T18:45:00.000Z"
+            w["results"][0]["fixtures"][0]["kickoff_utc_derived"] = "2026-10-05T19:45:00.000Z"   # clear of the 60-minute cutoff throughout
             (self.tmp / "captures" / name).write_text(json.dumps(w))
         b9([1.45, 4.4, 6.5], "2026-10-05T13:30:00.000Z", "bet9ja-allsports-walk-soccer-2026-10-05T13-30-00-000Z.json")
         first = workflow.auto_benchmark(self.df, at("2026-10-05T17:00:00Z"))
@@ -229,7 +229,7 @@ class AutoBenchmark(unittest.TestCase):
         self.assertEqual((rc["tier"], rc["rechecked_odds"], rc["initial_odds"], rc["origin"]), ("PICK", "1.70", "1.45", "auto"))
         self.assertEqual(len(second["rechecks"]), 1)                                 # the draw and away did not move
         self.assertEqual(workflow.auto_benchmark(self.df, at("2026-10-05T17:41:00Z"))["rechecks"], [])   # same state: no row
-        # the benchmark page becomes unusable (one bookmaker left): no recheck row, no error; the last evaluation stands
+        # the benchmark page becomes unusable (one bookmaker left): nothing moved on Bet9ja, so no row and no error
         thin = OddsPortal.page(None, [("b0", 1.5, 4.5, 6.2, 94.5)])
         thin["captures"][0]["captured_at_utc"] = "2026-10-05T17:45:00Z"
         (self.tmp / "captures" / "public-odds-walk-oddsportal-2026-10-05T17-45.json").write_text(json.dumps(thin))
@@ -258,6 +258,7 @@ class AutoBenchmark(unittest.TestCase):
         b9([1.45, 4.4, 6.5], "2026-10-05T17:50:00.000Z", "bet9ja-allsports-walk-soccer-2026-10-05T17-50-00-000Z.json")
         third = workflow.auto_benchmark(self.df, at("2026-10-05T17:52:00Z"))
         self.assertEqual([r["tier"] for r in third["rechecks"]], ["WATCH"])
+        self.assertIn("benchmark unusable now", third["rechecks"][0]["caution_flags"])   # judged at the last fair price: demotion only
         try:
             app.DF, app.DOWNLOADS, app.now = self.df, self.tmp / "none", lambda: at("2026-10-05T17:53:00Z")
             html = app.page_opportunities()
