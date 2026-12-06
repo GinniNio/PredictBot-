@@ -84,7 +84,11 @@
   const EXPAND_TIMEOUT_MS = 3000;
   const SHOW_MORE_TIMEOUT_MS = 3000;
   const GROUP_EXPAND_TIMEOUT_MS = 3000;
-  const COMPETITION_LOAD_TIMEOUT_MS = 5000;
+  // A soccer competition page took longer than 5 s to show rows on the
+  // morning of 6 Dec 2026 (112 of 208 competitions timed out); 12 s is
+  // still a placeholder, chosen so a walk of 300 slow pages fits the
+  // 90-minute sport budget in background.js.
+  const COMPETITION_LOAD_TIMEOUT_MS = 12000;
   const ODDS_LOAD_TIMEOUT_MS = 10000;
   const IDENTITY_SETTLE_TIMEOUT_MS = 5000;
   const MAX_SHOW_MORE_CLICKS = 10;
@@ -310,7 +314,7 @@
    * `fixture_parser.js`, and validates the result -- never mutates
    * `results` itself, so the caller decides what to do with a mismatch.
    */
-  async function visitCompetition(doc, { sportId, sportSlug, groupId, competitionEntry, now, oddsWaitMs, identityWaitMs }) {
+  async function visitCompetition(doc, { sportId, sportSlug, groupId, competitionEntry, now, oddsWaitMs, identityWaitMs, competitionWaitMs }) {
     const linkEl = findCompetitionLink(doc, sportId, sportSlug, groupId, competitionEntry.competition_id);
     if (!linkEl) {
       return {
@@ -327,9 +331,14 @@
     }
 
     // Bet9ja's SPA leaves earlier competition tables in the same document.
-    // Snapshot them by node identity before the click so only rows from
-    // tables added for THIS route can be admitted afterwards.
+    // Snapshot them before the click so only rows that arrived for THIS
+    // route can be admitted afterwards. A table is excluded while it still
+    // holds the fixture rows it held before the click; one the site
+    // re-renders in place for the new route (different row ids) counts as
+    // fresh content, and the identity check below still has to agree.
     const tablesBeforeClick = Array.from(doc.querySelectorAll('.sports-table'));
+    const rowsBeforeClick = new Map(tablesBeforeClick.map((tableEl) => [tableEl, tableRowSignature(tableEl)]));
+    const staleTables = () => tablesBeforeClick.filter((tableEl) => tableRowSignature(tableEl) === rowsBeforeClick.get(tableEl));
     const hrefBeforeClick = currentHref(doc);
     const breadcrumbBeforeClick = text(doc.querySelector('.sports-view__crumbs'));
     linkEl.click();
@@ -338,7 +347,7 @@
       const parsed = FixtureParser.parseFixturesFromDocument(doc, {
         href: currentHref(doc),
         capturedAtUtc: now(),
-        excludeTableElements: tablesBeforeClick,
+        excludeTableElements: staleTables(),
       });
       const routeChanged =
         currentHref(doc) !== hrefBeforeClick ||
@@ -349,14 +358,14 @@
       // competition becomes an auditable mismatch, not a timeout.
       return routeChanged &&
         (parsed.fixture_row_count > 0 || parsed.empty_state_status === 'CONFIRMED_EMPTY');
-    }, COMPETITION_LOAD_TIMEOUT_MS, POLL_INTERVAL_MS);
+    }, competitionWaitMs, POLL_INTERVAL_MS);
 
     const capturedAtUtc = now();
     const href = currentHref(doc);
     let fixtureResult = FixtureParser.parseFixturesFromDocument(doc, {
       href,
       capturedAtUtc,
-      excludeTableElements: tablesBeforeClick,
+      excludeTableElements: staleTables(),
     });
     // Specials Basketball has a player-market table and no standard
     // competition heading. Its final breadcrumb names the selected match.
@@ -369,13 +378,13 @@
       fixture.markets.some((market) => market.selections.some((selection) => selection.odds !== null)))) {
       await waitFor(() => {
         const refreshed = FixtureParser.parseFixturesFromDocument(doc, {
-          href: currentHref(doc), capturedAtUtc: now(), excludeTableElements: tablesBeforeClick,
+          href: currentHref(doc), capturedAtUtc: now(), excludeTableElements: staleTables(),
         });
         return refreshed.fixtures.some((fixture) => fixture.markets.some((market) =>
           market.selections.some((selection) => selection.odds !== null)));
       }, oddsWaitMs, POLL_INTERVAL_MS);
       fixtureResult = FixtureParser.parseFixturesFromDocument(doc, {
-        href: currentHref(doc), capturedAtUtc: now(), excludeTableElements: tablesBeforeClick,
+        href: currentHref(doc), capturedAtUtc: now(), excludeTableElements: staleTables(),
       });
       if ((sportSlug === 'specials_basketball' && !fixtureResult.competition_heading_raw) ||
           fixtureResult.empty_state_status === 'CONFIRMED_EMPTY') {
@@ -394,6 +403,13 @@
         fixtures: [],
         attempted_click: true,
         failure_reason: 'COMPETITION_LOAD_TIMEOUT',
+        // What the page showed when the wait ran out, so the walk health
+        // table on Pending can say whether the site was slow (no rows at
+        // all), kept the old rows, or had rows the parser did not admit.
+        route_changed: currentHref(doc) !== hrefBeforeClick ||
+          text(doc.querySelector('.sports-view__crumbs')) !== breadcrumbBeforeClick,
+        fixture_rows_in_stale_tables: staleTables().reduce((count, tableEl) => count + tableRowSignature(tableEl).split(' ').filter(Boolean).length, 0),
+        fixture_rows_in_document: Array.from(doc.querySelectorAll('[id^="prematch_event-"]')).filter((el) => /^prematch_event-\d+$/.test(el.id)).length,
         raw_page_snippet: (doc.querySelector('.sports-view__crumbs')?.closest('.sports-view') ||
           doc.querySelector('.sports-view'))?.outerHTML.slice(0, 20000) || null,
       };
@@ -402,7 +418,7 @@
     if (!contentAgreesWithCompetition(fixtureResult, competitionEntry) && identityWaitMs > 0) {
       await waitFor(() => {
         const candidate = FixtureParser.parseFixturesFromDocument(doc, {
-          href: currentHref(doc), capturedAtUtc: now(), excludeTableElements: tablesBeforeClick,
+          href: currentHref(doc), capturedAtUtc: now(), excludeTableElements: staleTables(),
         });
         if ((sportSlug === 'specials_basketball' && !candidate.competition_heading_raw) ||
             candidate.empty_state_status === 'CONFIRMED_EMPTY') {
@@ -485,6 +501,14 @@
     return { entries, reason: entries.length ? null : 'GROUP_LINKS_NOT_DISCOVERED' };
   }
 
+  // The exact fixture-row ids a table holds, in document order. Odds
+  // ticks do not change it; a table re-rendered for another competition
+  // does.
+  function tableRowSignature(tableEl) {
+    return Array.from(tableEl.querySelectorAll('[id^="prematch_event-"]'))
+      .filter((el) => /^prematch_event-\d+$/.test(el.id)).map((el) => el.id).join(' ');
+  }
+
   function currentHref(doc) {
     return (doc.defaultView && doc.defaultView.location && doc.defaultView.location.href) || '';
   }
@@ -503,6 +527,7 @@
     const timezone = pageTimezone(doc, capturedAtUtc);
     const oddsWaitMs = Number.isFinite(options.oddsWaitMs) ? options.oddsWaitMs : ODDS_LOAD_TIMEOUT_MS;
     const identityWaitMs = Number.isFinite(options.identityWaitMs) ? options.identityWaitMs : IDENTITY_SETTLE_TIMEOUT_MS;
+    const competitionWaitMs = Number.isFinite(options.competitionWaitMs) ? options.competitionWaitMs : COMPETITION_LOAD_TIMEOUT_MS;
     const maxGroups = Number.isFinite(options.maxGroups) ? options.maxGroups : Infinity;
     const maxCompetitionsPerGroup = Number.isFinite(options.maxCompetitionsPerGroup)
       ? options.maxCompetitionsPerGroup
@@ -572,7 +597,7 @@
         }
         const refreshed = await openGroupAndDiscoverCompetitions(doc, { sportId, sportSlug, group });
         const competitionEntry = refreshed.entries.find((entry) => entry.competition_id === plannedEntry.competition_id) || plannedEntry;
-        const result = await visitCompetition(doc, { sportId, sportSlug, groupId: group.group_id, competitionEntry, now, oddsWaitMs, identityWaitMs });
+        const result = await visitCompetition(doc, { sportId, sportSlug, groupId: group.group_id, competitionEntry, now, oddsWaitMs, identityWaitMs, competitionWaitMs });
         for (const fixture of result.fixtures) fixture.kickoff_utc = kickoffUtc(fixture, capturedAtUtc, timezone.page_utc_offset);
         results.push(result);
         competitionsAttempted += 1;

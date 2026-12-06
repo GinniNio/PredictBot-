@@ -14,6 +14,10 @@ Futsal, MMA, Snooker, Squash, Table Tennis, Waterpolo, Outrights — plus
 the `TODAY` / `3H` / `24H` / `72H` / `ALL` time-window filters the site
 itself exposes.
 
+## A competition page gets 12 seconds, and a re-rendered table counts (0.6.4)
+
+On 6 Dec 2026 the soccer walk validated 96 of 208 competitions; the other 112 ended in `COMPETITION_LOAD_TIMEOUT` after 5 seconds each, about one competition per group succeeding. Two changes. A competition page now gets 12 seconds to show rows. And a `.sports-table` that existed before the click is excluded only while it still holds the same fixture-row ids: a table the site re-renders in place for the next competition is admitted as fresh content, and the breadcrumb/heading identity check still has to agree before any row is kept. A timeout record now also carries `route_changed`, `fixture_rows_in_document` and `fixture_rows_in_stale_tables`, which the app's "Bet9ja walk health" table turns into "page showed no rows (slow site)", "only the previous competition's rows" or "rows present but not admitted", so the next shortfall names its cause.
+
 ## A Bet9ja tab the walker cannot script is replaced (0.6.1)
 
 A run uses an open bet9ja.com tab when there is one. If Chrome refuses to script it ("Cannot access contents of the page": an error page, a discarded tab, a page in a state the walker cannot reach; 1 Nov 2026, every sport failed that way), the run opens a fresh Bet9ja tab once and tries the sport again there.

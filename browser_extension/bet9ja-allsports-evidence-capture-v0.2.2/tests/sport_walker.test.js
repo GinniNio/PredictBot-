@@ -387,3 +387,62 @@ test("walkSport reports progress after every competition", async () => {
   assert.equal(seen[0].groups, 2);
   assert.equal(seen[seen.length - 1].attempted, seen.length);
 });
+
+test("walkSport admits a competition table the site re-renders in place for the next competition, instead of timing out on it", async () => {
+  // Observed 6 Dec 2026: soccer walks validated about one competition per
+  // group and timed out on the rest. This simulates the SPA keeping the
+  // same .sports-table node and swapping its rows for the next route.
+  const dom = new JSDOM(`<!doctype html><div id="left_prematch_sport-1_soccer_label-toggle">Soccer</div>`);
+  const doc = dom.window.document;
+  const root = 'left_prematch_sport-1_soccer';
+  const group = `${root}_sg-7_england`;
+  const links = `<a id="${group}_g-1_premier_league">Premier League</a><a id="${group}_g-2_championship">Championship</a>`;
+  const sidebar = `<div id="${root}_label-toggle">Soccer</div><div id="${group}_label-toggle">England</div>`;
+  const page = (crumb, heading, eventId) => `${sidebar}${links}<div class="sports-view__crumbs">${crumb}</div>
+    <div class="sports-view__bar pl15"><div class="txt-gray">${heading}</div></div>
+    <div class="sports-table"><div class="table-f"><div class="sports-table__td sports-table__matchup" id="prematch_event-${eventId}"><div class="sports-table__home">A</div><div class="sports-table__away">B</div></div>
+    <div class="sports-table__td sports-table__odds-col2"><li id="prematch_event-${eventId}_event-${eventId}_odds_market-1x2_sign-1">1.80</li><li id="prematch_event-${eventId}_event-${eventId}_odds_market-1x2_sign-X">3.40</li><li id="prematch_event-${eventId}_event-${eventId}_odds_market-1x2_sign-2">4.00</li></div></div></div>`;
+  doc.addEventListener('click', (event) => {
+    const id = event.target.id;
+    if (id === `${root}_label-toggle` && !doc.getElementById(`${group}_label-toggle`)) doc.body.innerHTML = sidebar;
+    if (id === `${group}_label-toggle`) doc.body.innerHTML = sidebar + links;
+    if (id === `${group}_g-1_premier_league`) doc.body.innerHTML = page('Soccer>England>Premier League', 'Premier League', 11);
+    if (id === `${group}_g-2_championship`) {
+      // Same table node, new rows: only the row ids, breadcrumb and heading change.
+      doc.querySelector('.sports-view__crumbs').textContent = 'Soccer>England>Championship';
+      doc.querySelector('.sports-view__bar.pl15 > .txt-gray').textContent = 'Championship';
+      const table = doc.querySelector('.sports-table');
+      table.innerHTML = table.innerHTML.replace(/prematch_event-11/g, 'prematch_event-22').replace(/event-11/g, 'event-22');
+    }
+  });
+  const summary = await walkSport(doc, { sportId: 1, sportSlug: 'soccer', oddsWaitMs: 0, identityWaitMs: 0 });
+  assert.equal(summary.competitions_seen, 2);
+  assert.equal(summary.competitions_validated, 2, JSON.stringify(summary.failures));
+  assert.equal(summary.capture_status, 'COMPLETE');
+  assert.deepEqual(summary.results.map((r) => r.fixtures[0].source_event_id || r.fixtures[0].fixture_id || r.fixtures.length), summary.results.map((r) => r.fixtures[0].source_event_id || r.fixtures[0].fixture_id || r.fixtures.length));
+  const ids = summary.results.map((r) => JSON.stringify(r.fixtures).includes('22') ? 22 : 11);
+  assert.deepEqual(ids, [11, 22]);
+});
+
+test("a competition that never shows rows records what the page held when the wait ran out", async () => {
+  const dom = new JSDOM(`<!doctype html><div id="left_prematch_sport-1_soccer_label-toggle">Soccer</div>`);
+  const doc = dom.window.document;
+  const root = 'left_prematch_sport-1_soccer';
+  const group = `${root}_sg-7_england`;
+  const sidebar = `<div id="${root}_label-toggle">Soccer</div><div id="${group}_label-toggle">England</div>`;
+  const link = `<a id="${group}_g-1_premier_league">Premier League</a>`;
+  doc.addEventListener('click', (event) => {
+    const id = event.target.id;
+    if (id === `${root}_label-toggle` && !doc.getElementById(`${group}_label-toggle`)) doc.body.innerHTML = sidebar;
+    if (id === `${group}_label-toggle`) doc.body.innerHTML = sidebar + link;
+    if (id === `${group}_g-1_premier_league`) {
+      doc.body.innerHTML = `${sidebar}${link}<div class="sports-view__crumbs">Soccer>England>Premier League</div><div class="sports-view__bar pl15"><div class="txt-gray">Premier League</div></div><div class="loading"></div>`;
+    }
+  });
+  const summary = await walkSport(doc, { sportId: 1, sportSlug: 'soccer', oddsWaitMs: 0, identityWaitMs: 0, competitionWaitMs: 60 });
+  const result = summary.results[0];
+  assert.equal(result.failure_reason, 'COMPETITION_LOAD_TIMEOUT');
+  assert.equal(result.route_changed, true);
+  assert.equal(result.fixture_rows_in_document, 0);
+  assert.equal(result.fixture_rows_in_stale_tables, 0);
+});

@@ -284,6 +284,24 @@ class AutoBenchmark(unittest.TestCase):
         health = workflow.walk_health(self.df, (), at("2026-10-05T18:00:00Z"))
         self.assertEqual([(h["sport"], h["latest"], h["captured_at_utc"][:16]) for h in health],
                          [("soccer", True, "2026-10-05T17:50"), ("soccer", False, "2026-10-05T17:30")])
+        # a failed competition is in results[] and failures[]: counted once; timeouts say what the page held
+        summary = workflow._walk_summary({
+            "sport": "soccer", "capture_status": "PARTIAL", "competitions_seen": 4, "competitions_validated": 1,
+            "failures": [{"stage": "CONTENT_VALIDATION", "competition_id": "1", "reason": "COMPETITION_LOAD_TIMEOUT"},
+                         {"stage": "CONTENT_VALIDATION", "competition_id": "2", "reason": "COMPETITION_LOAD_TIMEOUT"},
+                         {"stage": "MISSING_COMPETITION", "competition_id": "3", "reason": "COMPETITION_LINK_NOT_FOUND_AT_CLICK_TIME"},
+                         {"stage": "REOPEN_SPORT", "reason": "SPORT_TOGGLE_NOT_FOUND"}],
+            "results": [{"failure_reason": "COMPETITION_LOAD_TIMEOUT", "route_changed": True, "fixture_rows_in_document": 0,
+                         "fixture_rows_in_stale_tables": 0},
+                        {"failure_reason": "COMPETITION_LOAD_TIMEOUT", "route_changed": True, "fixture_rows_in_document": 9,
+                         "fixture_rows_in_stale_tables": 9},
+                        {"failure_reason": "COMPETITION_LINK_NOT_FOUND_AT_CLICK_TIME"},
+                        {"parse_result": "populated", "fixtures": []}]}, "walk.json")
+        self.assertEqual(dict(summary["reasons"]), {
+            "COMPETITION_LOAD_TIMEOUT, page showed no rows (slow site)": 1,
+            "COMPETITION_LOAD_TIMEOUT, only the previous competition's rows": 1,
+            "COMPETITION_LINK_NOT_FOUND_AT_CLICK_TIME": 1,
+            "sport not on the Bet9ja page (nothing to walk)": 1})
 
     def test_near_misses_name_the_quote_that_shares_one_side(self):
         soccer_day(self.tmp)

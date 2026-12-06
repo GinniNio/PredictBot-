@@ -63,14 +63,34 @@ def _walk_summary(data: dict, name: str) -> dict:
     own counters: the operator reads this on Pending instead of opening the
     file (a soccer walk is megabytes)."""
     reasons: dict = {}
+
+    def count(label):
+        reasons[label] = reasons.get(label, 0) + 1
+    # A competition that failed appears in results[] (with its failure_reason)
+    # and again in failures[] (stage CONTENT_VALIDATION or MISSING_COMPETITION):
+    # count it once, from results[]. Failures of other stages (the sport or a
+    # group did not open) are only in failures[].
     for f in data.get("failures") or []:
+        if f.get("stage") in ("CONTENT_VALIDATION", "MISSING_COMPETITION"):
+            continue
         r = f.get("reason") or f.get("stage") or "?"
-        reasons[r] = reasons.get(r, 0) + 1
+        count("sport not on the Bet9ja page (nothing to walk)" if r == "SPORT_TOGGLE_NOT_FOUND" else r)
     for r in data.get("results") or []:
-        if r.get("failure_reason"):
-            reasons[r["failure_reason"]] = reasons.get(r["failure_reason"], 0) + 1
+        reason = r.get("failure_reason")
+        if reason == "COMPETITION_LOAD_TIMEOUT" and "fixture_rows_in_document" in r:
+            # walker 0.6.4 records what the page held when the wait ran out
+            if not r.get("route_changed"):
+                count("COMPETITION_LOAD_TIMEOUT, page did not move off the previous route")
+            elif not r["fixture_rows_in_document"]:
+                count("COMPETITION_LOAD_TIMEOUT, page showed no rows (slow site)")
+            elif r["fixture_rows_in_document"] <= (r.get("fixture_rows_in_stale_tables") or 0):
+                count("COMPETITION_LOAD_TIMEOUT, only the previous competition's rows")
+            else:
+                count("COMPETITION_LOAD_TIMEOUT, rows present but not admitted")
+        elif reason:
+            count(reason)
         elif r.get("parse_result") == "unknown_empty":
-            reasons["page empty, no empty-state marker"] = reasons.get("page empty, no empty-state marker", 0) + 1
+            count("page empty, no empty-state marker")
     started, ended = pcbf.parse_time(data.get("capture_started_at_utc")), pcbf.parse_time(data.get("captured_at_utc"))
     return {"sport": data.get("sport") or "?", "captured_at_utc": data.get("captured_at_utc") or "", "file": name,
             "status": data.get("capture_status") or "?", "seen": data.get("competitions_seen") or 0,
