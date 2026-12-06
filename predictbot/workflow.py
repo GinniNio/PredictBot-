@@ -50,7 +50,61 @@ def _capture_candidates(path: Path) -> tuple[str, str, list] | None:
             cands = pcbf.candidates_from_capture(data, pcbf.payload_hash(raw), path.name) if isinstance(data, dict) else []
             schema = data.get("schema_version", "?") if isinstance(data, dict) else "?"
             _CANDIDATE_CACHE[key] = (digest, schema, cands)
+            if isinstance(data, dict) and str(schema).startswith("bet9ja-allsports-sport-walk"):
+                _WALK_HEALTH[key] = _walk_summary(data, path.name)
     return _CANDIDATE_CACHE[key]
+
+
+_WALK_HEALTH: dict = {}   # (path, size, mtime) -> summary of one Bet9ja sport walk (operator, 6 Dec 2026)
+
+
+def _walk_summary(data: dict, name: str) -> dict:
+    """What a sport walk reached and where it fell short, from the file's
+    own counters: the operator reads this on Pending instead of opening the
+    file (a soccer walk is megabytes)."""
+    reasons: dict = {}
+    for f in data.get("failures") or []:
+        r = f.get("reason") or f.get("stage") or "?"
+        reasons[r] = reasons.get(r, 0) + 1
+    for r in data.get("results") or []:
+        if r.get("failure_reason"):
+            reasons[r["failure_reason"]] = reasons.get(r["failure_reason"], 0) + 1
+        elif r.get("parse_result") == "unknown_empty":
+            reasons["page empty, no empty-state marker"] = reasons.get("page empty, no empty-state marker", 0) + 1
+    started, ended = pcbf.parse_time(data.get("capture_started_at_utc")), pcbf.parse_time(data.get("captured_at_utc"))
+    return {"sport": data.get("sport") or "?", "captured_at_utc": data.get("captured_at_utc") or "", "file": name,
+            "status": data.get("capture_status") or "?", "seen": data.get("competitions_seen") or 0,
+            "attempted": data.get("competitions_attempted") or 0, "validated": data.get("competitions_validated") or 0,
+            "groups": f"{data.get('groups_seen') or 0}/{data.get('groups_discovered') or 0}",
+            "fixtures": data.get("fixtures_total") or 0, "priced": data.get("fixtures_with_priced_market") or 0,
+            "minutes": round((ended - started).total_seconds() / 60) if started and ended else None,
+            "reasons": sorted(reasons.items(), key=lambda kv: -kv[1])}
+
+
+def walk_health(df: DataFolder, extra_folders=(), now: datetime | None = None, days: int = 2) -> list[dict]:
+    """The latest Bet9ja walk per sport (and the one before it) over the last
+    days, summarised. Reads nothing that load_candidates has not already
+    parsed and cached."""
+    now = now or datetime.now(timezone.utc)
+    rows = []
+    for path in df.paths("bet9ja-allsports-walk-*.json", extra_folders, now - timedelta(days=days)):
+        if _capture_candidates(path) is None:
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        h = _WALK_HEALTH.get((str(path), st.st_size, st.st_mtime_ns))
+        if h:
+            rows.append(h)
+    rows.sort(key=lambda h: h["captured_at_utc"], reverse=True)
+    out, seen = [], {}
+    for h in rows:
+        n = seen.get(h["sport"], 0)
+        if n < 2:
+            out.append({**h, "latest": n == 0})
+            seen[h["sport"]] = n + 1
+    return sorted(out, key=lambda h: (h["sport"], not h["latest"]))
 
 
 def load_candidates(df: DataFolder, now: datetime, extra_folders=(), since: datetime | None = None) -> dict:
@@ -599,10 +653,13 @@ def auto_benchmark(df: DataFolder, now: datetime, extra_folders=()) -> dict:
         q, order = choice["match"]["quote"], choice["match"]["order"]
         recs = pcbf.capture_records(c)
         problem = odds_sources.quote_problem(q)
+        priced_before = any(r["selection_id"] in already for r in recs)
         if problem and (problem.startswith("captured after") or problem == "market closed"):
             skipped.append((name, problem, q["url"]))
+            if priced_before and problem == "market closed":
+                to_recheck.append((c, q, order, problem, recs))  # a market that shut before kickoff demotes the row
             continue
-        if any(r["selection_id"] in already for r in recs):
+        if priced_before:
             to_recheck.append((c, q, order, problem, recs))      # priced before: re-evaluated, never re-priced
             continue
         caps.extend(r for r in recs if r["capture_id"] not in known_caps)
@@ -662,12 +719,15 @@ def auto_rechecks(df: DataFolder, now: datetime, items, existing: list[dict], ru
             if not orig:
                 continue
             prev = last.get(orig["selection_record_id"]) or orig
+            dead = bool(problem) and ("cancellation" in problem or problem == "market closed")
             if not r.get("edge_pct") or not r.get("fair_odds"):
-                # The fresh quote is unusable (thin, closed, cancellation-priced).
-                # With Bet9ja unchanged there is nothing to judge; a Bet9ja move is
-                # judged against the last fair price, and under that rule a tier
-                # can only be kept or lowered, never raised.
-                if str(r["bookmaker_odds"]) == str(prev.get("rechecked_odds") or prev.get("bookmaker_odds")):
+                # The fresh quote is unusable. A market that shut before kickoff or
+                # prices a cancellation demotes the row at once (operator, 6 Dec
+                # 2026): the game may not be played. A thin or missing quote with
+                # Bet9ja unchanged leaves nothing to judge; a Bet9ja move is judged
+                # against the last fair price, where a tier is kept or lowered,
+                # never raised.
+                if not dead and str(r["bookmaker_odds"]) == str(prev.get("rechecked_odds") or prev.get("bookmaker_odds")):
                     continue
                 try:
                     held = pcbf.recheck({**orig, "fair_odds": prev.get("fair_odds") or orig["fair_odds"],
@@ -675,12 +735,14 @@ def auto_rechecks(df: DataFolder, now: datetime, items, existing: list[dict], ru
                                         float(r["bookmaker_odds"]), now)
                 except (TypeError, ValueError, ZeroDivisionError):
                     continue
-                r = {**r, "fair_odds": held["fair_odds"], "edge_pct": held["edge_pct"], "tier": held["tier"],
+                r = {**r, "fair_odds": held["fair_odds"], "edge_pct": held["edge_pct"],
+                     "tier": "WATCH" if dead else held["tier"],
                      "min_odds": held["min_odds"], "benchmark_source": prev.get("benchmark_source") or orig["benchmark_source"],
                      "benchmark_timestamp_utc": prev.get("benchmark_timestamp_utc") or orig["benchmark_timestamp_utc"],
                      "benchmark_odds": prev.get("benchmark_odds") or orig.get("benchmark_odds") or "",
-                     "caution_flags": f"benchmark unusable now ({r.get('rejection_reason') or 'no usable quote'}); "
-                                      "edge at the last fair price",
+                     "caution_flags": (f"benchmark {problem}: the game may not be played, not a bet" if dead else
+                                       f"benchmark unusable now ({r.get('rejection_reason') or 'no usable quote'}); "
+                                       "edge at the last fair price"),
                      "price_basis": prev.get("price_basis") or orig.get("price_basis") or "",
                      "benchmark_url": prev.get("benchmark_url") or orig.get("benchmark_url") or "",
                      "rejection_reason": ""}

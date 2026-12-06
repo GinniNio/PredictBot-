@@ -690,6 +690,22 @@ def page_pending(msg="") -> str:
                      "to future pricing; past records are not changed.</p>")
     else:
         out.append("<p class='dim'>None outstanding.</p>")
+    # walk health (operator, 6 Dec 2026): a PARTIAL soccer walk leaves games on yesterday's price
+    health = workflow.walk_health(DF, [DOWNLOADS], now())
+    if health:
+        def hrow(h):
+            reasons = "; ".join(f"{r} ({n})" for r, n in h["reasons"][:3])
+            cls = "err" if h["status"] != "COMPLETE" else ""
+            return [e(h["sport"]) + ("" if h["latest"] else " <span class='dim'>(previous)</span>"),
+                    e(h["captured_at_utc"][:16].replace("T", " ")), f"<b class='{cls}'>{e(h['status'])}</b>",
+                    f"{h['validated']}/{h['seen']}", f"{h['fixtures']} ({h['priced']} priced)", e(h["groups"]),
+                    "" if h["minutes"] is None else h["minutes"], e(reasons)]
+        partial = sum(1 for h in health if h["latest"] and h["status"] != "COMPLETE")
+        out.append(f"<h2>Bet9ja walk health</h2><p>The latest walk per sport and the one before it. A sport that ends PARTIAL "
+                   "left competitions unreached, so their games keep the price of an earlier walk and the automatic recheck "
+                   f"cannot refresh them. {partial} of the latest walks are not COMPLETE.</p>"
+                   + table(["Sport", "Walked at UTC", "Status", "Competitions validated/seen", "Fixtures", "Groups", "Minutes",
+                            "Why competitions fell short"], [hrow(h) for h in health], "num"))
     # unbenchmarked
     nob = [r for r in status["rows"] if r["state"] in ("no benchmark", "unresolved")]
     by_sport = {}

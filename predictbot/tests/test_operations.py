@@ -267,6 +267,23 @@ class AutoBenchmark(unittest.TestCase):
         self.assertIn("Stake sheet (0)", html)
         self.assertIn("Bet9ja price from 2026-10-05 17:50 UTC", html)
         self.assertEqual(len(workflow.first_promotions(self.df.read("recheck"))), 1)   # counted once, at first promotion
+        # a benchmark priced for a cancellation (or a market shut before kickoff) demotes at once, Bet9ja moved or not
+        c = next(x for x in workflow.load_candidates(self.df, at("2026-10-05T17:55:00Z"))["accepted"] if x["home"] == "France")
+        q = {"source": "polymarket", "url": "https://polymarket.com/sports/x/fra-bel", "outcomes": ["France", "Draw", "Belgium"],
+             "probs": [0.015, 0.97, 0.015], "captured_at_utc": "2026-10-05T17:54Z", "quote_time_utc": "2026-10-05T17:54Z",
+             "start_utc": "2026-10-05T19:45Z", "closed": False, "volume": 40000.0, "spread": 0.02, "depth": 10000.0,
+             "price_basis": "midpoint (bid/ask)", "bookmakers": "Polymarket", "league": "x", "sport": "soccer", "file": "f"}
+        problem = odds_sources.quote_problem(q)
+        self.assertIn("cancellation", problem)
+        forced = workflow.auto_rechecks(self.df, at("2026-10-05T17:55:00Z"),
+                                        [(c, q, [0, 1, 2], problem, pcbf.capture_records(c))], self.df.read("selection"),
+                                        workflow.confirmed_rules(self.df), workflow.pm_picks_allowed(self.df))
+        self.assertEqual({r["tier"] for r in forced}, {"WATCH"})
+        self.assertTrue(all("may not be played" in r["caution_flags"] for r in forced))
+        # walk health reads the walk files' own counters
+        health = workflow.walk_health(self.df, (), at("2026-10-05T18:00:00Z"))
+        self.assertEqual([(h["sport"], h["latest"], h["captured_at_utc"][:16]) for h in health],
+                         [("soccer", True, "2026-10-05T17:50"), ("soccer", False, "2026-10-05T17:30")])
 
     def test_near_misses_name_the_quote_that_shares_one_side(self):
         soccer_day(self.tmp)
