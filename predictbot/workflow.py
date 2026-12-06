@@ -787,7 +787,8 @@ def live_view(sel: dict, rc: dict | None) -> dict:
             "benchmark_timestamp_utc": ts, "benchmark_captured_utc": ts,
             "benchmark_odds": rc.get("benchmark_odds") or sel.get("benchmark_odds"),
             "price_basis": rc.get("price_basis") or ("" if rc.get("benchmark_source") else sel.get("price_basis", "")),
-            "benchmark_url": rc.get("benchmark_url") or sel.get("benchmark_url", ""),
+            "benchmark_url": rc.get("benchmark_url") or (sel.get("benchmark_url", "") if not rc.get("benchmark_source")
+                                                         or rc["benchmark_source"] == sel["benchmark_source"] else ""),
             "bet9ja_captured_utc": rc.get("bet9ja_captured_utc") or ""}
 
 
