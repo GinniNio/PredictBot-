@@ -566,9 +566,13 @@ def coverage(df: DataFolder, status: dict, now: datetime) -> list[dict]:
     rulebook (started, youth, excluded...), benchmarked, unresolved (no
     quote, review, no usable benchmark; with reasons) and on the shortlist."""
     sels = df.read("selection")
+    rcs = latest_rechecks(df)                      # the shortlist count follows the live view (6 Dec 2026)
     shortlist = {}
     for s in sels:
         if s["tier"] in ("PICK", "PM_PAPER") and bettable(s, now):
+            rc = rcs.get(s["selection_record_id"])
+            if rc and rc.get("origin") == AUTO_RECHECK and rc["tier"] not in ("PICK", "PM_PAPER"):
+                continue
             shortlist.setdefault(s["sport"], set()).add(_event(s["selection_id"]))
     out = {}
     today = day_start(now)

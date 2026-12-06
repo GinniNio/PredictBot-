@@ -101,6 +101,7 @@ def summary(tickets: list[dict]) -> dict:
 
 KICK_SUFFIX = re.compile(r"(\d{2} [A-Za-z]{3} \d{2}:\d{2})\s*$")
 LEADING_SCORE = re.compile(r"^\d+\s*:\s*\d+\s+")   # 5 Dec 2026: Bet9ja prefixes the live score to a started game's fixture text
+TRAILING_STATE = re.compile(r"\s*(LIVE\s*\d*'?|Ended|HT|FT|Postponed|Cancelled|Abandoned)\s*$", re.I)
 MARKET_RESULT = re.compile(r"\(\s*market result:[^)]*\)", re.I)
 KEY_ALIASES = {"moneyline": "2_way"}
 
@@ -120,6 +121,7 @@ def split_fixture(raw: str, placed: datetime | None):
     """'Home - Away07 Oct 21:00' -> (home, away, kickoff UTC or None).
     Settled legs carry no time."""
     raw = LEADING_SCORE.sub("", (raw or "").strip())   # '2:2 Alaves - Espanyol04 Dec 21:00' once the game has started
+    raw = TRAILING_STATE.sub("", raw)                   # 'Machida v OkayamaLIVE72'' / 'Imabari v OitaEnded' (6 Dec 2026)
     kick = None
     m = KICK_SUFFIX.search(raw)
     if m:

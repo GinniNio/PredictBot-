@@ -91,6 +91,11 @@ class OpenExposure(unittest.TestCase):
         self.assertTrue(betting.opposes(f, s["market"], s["selection_index"], 3))
         self.assertIsNone(betting.exposure_for(g, "Nobody v Nothing", "2026-12-04T17:30Z"))
 
+    def test_live_and_ended_markers_are_stripped_from_fixture_text(self):
+        self.assertEqual(tickets.split_fixture("FC Machida Zelvia - Fagiano OkayamaLIVE72'", None)[:2], ("FC Machida Zelvia", "Fagiano Okayama"))
+        self.assertEqual(tickets.split_fixture("Imabari - Oita TrinitaEnded", None)[:2], ("Imabari", "Oita Trinita"))
+        self.assertEqual(tickets.split_fixture("Alaves - Espanyol04 Dec 21:00", None)[:2], ("Alaves", "Espanyol"))
+
     def test_only_the_newest_open_capture_counts_and_settled_tickets_drop_out(self):
         old = [ticket("O1", "03 Dec 2026 10:00", [leg("A - B03 Dec 20:00", "A")], stake="20")]
         new = [ticket("N1", "04 Dec 2026 10:00", [leg("C - D04 Dec 20:00", "C")], stake="30"),
